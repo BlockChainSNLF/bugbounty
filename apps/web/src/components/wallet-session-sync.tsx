@@ -65,7 +65,7 @@ export function WalletSessionSync() {
             return;
           }
         }
-        if (!alreadyHadSession) {
+        if (!alreadyHadSession && pathname === "/") {
           router.replace(ROLE_HOME[session.role] ?? "/");
         }
       })
