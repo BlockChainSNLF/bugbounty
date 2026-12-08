@@ -14,6 +14,10 @@
       "types": "./src/contracts.ts",
       "default": "./dist/contracts.js"
     },
+    "./contracts-v2": {
+      "types": "./src/contracts-v2.ts",
+      "default": "./dist/contracts-v2.js"
+    },
     "./attachments": {
       "types": "./src/attachments.ts",
       "default": "./dist/attachments.js"
