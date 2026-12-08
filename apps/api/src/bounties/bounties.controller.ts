@@ -57,7 +57,7 @@ export class BountiesController {
     @Headers("authorization") authorization: string | undefined,
     @Param("address") address: string,
   ) {
-    await this.authService.requireRole(authorization, ["company", "admin", "arbitrator"]);
-    return this.bountiesService.getReports(address);
+    const session = await this.authService.requireRole(authorization, ["company", "admin"]);
+    return this.bountiesService.getReports(address, session);
   }
 }

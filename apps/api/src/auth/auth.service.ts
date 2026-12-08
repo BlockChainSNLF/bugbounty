@@ -1,162 +1,183 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
-import { ForbiddenException, Injectable, UnauthorizedException } from "@nestjs/common";
-import { recoverMessageAddress } from "viem";
+import { BadRequestException, ForbiddenException, Injectable, UnauthorizedException } from "@nestjs/common";
+import { getAddress, isAddress, isHex, recoverMessageAddress } from "viem";
+import { createSiweMessage } from "viem/siwe";
 
 import type { Role, WalletSession } from "@bugbounty/shared";
 
 import { DatabaseService } from "../db/database.service.js";
 import { parseBearer } from "../common/session.js";
 
+const NONCE_TTL_MS = 5 * 60 * 1000;
+const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+
+function hashToken(token: string) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function allowedOrigins() {
+  return [process.env.APP_URL, process.env.ADMIN_APP_URL].filter((value): value is string => Boolean(value));
+}
+
 @Injectable()
 export class AuthService {
-  private readonly nonces = new Map<string, { nonce: string; expiresAt: number }>();
-  private readonly sessions = new Map<string, WalletSession>();
-  private readonly NONCE_TTL_MS = 5 * 60 * 1000;
-
   constructor(private readonly db: DatabaseService) {}
 
-  createNonce(address: string) {
-    const now = Date.now();
-    for (const [key, value] of this.nonces) {
-      if (value.expiresAt < now) this.nonces.delete(key);
+  async createNonce(rawAddress: string, origin?: string) {
+    if (typeof rawAddress !== "string" || !isAddress(rawAddress)) {
+      throw new BadRequestException("Invalid address");
     }
+    const address = rawAddress.toLowerCase();
+    const site = this.signInSite(origin);
     const nonce = randomBytes(16).toString("hex");
-    this.nonces.set(address.toLowerCase(), { nonce, expiresAt: now + this.NONCE_TTL_MS });
-    return { nonce, message: `BugBounty login nonce: ${nonce}` };
+    const issuedAt = new Date();
+    const expiresAt = new Date(issuedAt.getTime() + NONCE_TTL_MS);
+    const message = createSiweMessage({
+      address: getAddress(address),
+      chainId: Number(process.env.CHAIN_ID ?? 11155111),
+      domain: site.host,
+      uri: site.origin,
+      nonce,
+      version: "1",
+      issuedAt,
+      expirationTime: expiresAt,
+      statement: "Sign in to BugBounty Grid.",
+    });
+    await this.db.query("delete from auth_nonces where expires_at < now()");
+    await this.db.query(
+      `insert into auth_nonces (address, nonce, message, expires_at)
+       values ($1, $2, $3, $4)
+       on conflict (address) do update
+         set nonce = excluded.nonce, message = excluded.message, expires_at = excluded.expires_at`,
+      [address, nonce, message, expiresAt],
+    );
+    return { nonce, message };
   }
 
-  async verify(address: string, signature: `0x${string}`) {
-    const normalizedAddress = address.toLowerCase();
-    const nonceEntry = this.nonces.get(normalizedAddress);
-    if (!nonceEntry || nonceEntry.expiresAt < Date.now()) {
-      this.nonces.delete(normalizedAddress);
+  async verify(rawAddress: string, signature: string) {
+    if (typeof rawAddress !== "string" || !isAddress(rawAddress) || typeof signature !== "string" || !isHex(signature)) {
+      throw new BadRequestException("Invalid address or signature");
+    }
+    const address = rawAddress.toLowerCase();
+    const pending = await this.db.query<{ nonce: string; message: string }>(
+      "select nonce, message from auth_nonces where address = $1 and expires_at > now()",
+      [address],
+    );
+    const entry = pending.rows[0];
+    if (!entry) {
       throw new UnauthorizedException("Nonce not found or expired");
     }
 
-    const recovered = await recoverMessageAddress({
-      message: `BugBounty login nonce: ${nonceEntry.nonce}`,
-      signature,
-    });
-
-    if (recovered.toLowerCase() !== normalizedAddress) {
+    let recovered: string;
+    try {
+      recovered = await recoverMessageAddress({ message: entry.message, signature });
+    } catch {
+      throw new UnauthorizedException("Invalid signature");
+    }
+    if (recovered.toLowerCase() !== address) {
       throw new UnauthorizedException("Signature does not match address");
     }
 
-    this.nonces.delete(normalizedAddress);
-    const role = await this.resolveRole(normalizedAddress);
+    const consumed = await this.db.query(
+      "delete from auth_nonces where address = $1 and nonce = $2",
+      [address, entry.nonce],
+    );
+    if (consumed.rowCount !== 1) {
+      throw new UnauthorizedException("Nonce already used");
+    }
+
     await this.db.query(
       `insert into users (address, role)
-       values ($1, $2)
+       values ($1, 'hunter')
        on conflict (address) do nothing`,
-      [normalizedAddress, role],
-    );
-    const session: WalletSession = {
-      token: randomBytes(24).toString("hex"),
-      address: normalizedAddress,
-      role,
-      isAdmin: this.isAdminWallet(normalizedAddress),
-      companyApproved: await this.isCompanyApproved(normalizedAddress),
-      alias: await this.getAlias(normalizedAddress),
-    };
-    this.sessions.set(session.token, session);
-    // Persistimos el token para que sobreviva reinicios de la API: así no hay que
-    // volver a firmar al cambiar de cuenta cada vez que el server se reinicia.
-    await this.db.query(
-      `insert into sessions (token, address) values ($1, $2)
-       on conflict (token) do nothing`,
-      [session.token, normalizedAddress],
+      [address],
     );
 
-    return session;
+    const token = randomBytes(32).toString("hex");
+    const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+    await this.db.query(
+      "insert into auth_sessions (token_hash, address, expires_at) values ($1, $2, $3)",
+      [hashToken(token), address, expiresAt],
+    );
+
+    const session = await this.loadSession(token);
+    if (!session) {
+      throw new UnauthorizedException("Could not create session");
+    }
+    return { ...session, expiresAt: expiresAt.toISOString() };
+  }
+
+  async logout(authHeader?: string) {
+    const token = parseBearer(authHeader);
+    await this.db.query(
+      "update auth_sessions set revoked_at = now() where token_hash = $1 and revoked_at is null",
+      [hashToken(token)],
+    );
+    return { ok: true };
   }
 
   async requireSession(authHeader?: string) {
     const token = parseBearer(authHeader);
-    const cached = this.sessions.get(token);
-    if (cached) {
-      return cached;
-    }
-    const session = await this.restoreSession(token);
+    const session = await this.loadSession(token);
     if (!session) {
       throw new UnauthorizedException("Invalid session");
     }
     return session;
   }
 
-  /** Reconstruye una sesión desde la DB (token persistido) cuando no está en memoria. */
-  private async restoreSession(token: string): Promise<WalletSession | undefined> {
-    const result = await this.db.query<{ address: string }>(
-      "select address from sessions where token = $1",
-      [token],
-    );
-    const address = result.rows[0]?.address;
-    if (!address) {
-      return undefined;
-    }
-    const session: WalletSession = {
-      token,
-      address,
-      role: await this.resolveRole(address),
-      isAdmin: this.isAdminWallet(address),
-      companyApproved: await this.isCompanyApproved(address),
-      alias: await this.getAlias(address),
-    };
-    this.sessions.set(token, session);
-    return session;
-  }
-
-  /** Returns the session with the alias refreshed from the database. */
   async me(authHeader?: string) {
-    const session = await this.requireSession(authHeader);
-    const alias = await this.getAlias(session.address);
-    session.alias = alias;
-    return { ...session, alias };
+    return this.requireSession(authHeader);
   }
 
   async updateProfile(authHeader: string | undefined, alias: string | null) {
     const session = await this.requireSession(authHeader);
-    const normalizedAlias = alias?.trim() ? alias.trim() : null;
+    const normalizedAlias = typeof alias === "string" && alias.trim() ? alias.trim().slice(0, 40) : null;
     await this.db.query("update users set alias = $2 where address = $1", [session.address, normalizedAlias]);
-    session.alias = normalizedAlias;
     return { ...session, alias: normalizedAlias };
-  }
-
-  private async getAlias(address: string) {
-    const result = await this.db.query<{ alias: string | null }>(
-      "select alias from users where address = $1",
-      [address],
-    );
-    return result.rows[0]?.alias ?? null;
   }
 
   async requireRole(authHeader: string | undefined, roles: Role[]) {
     const session = await this.requireSession(authHeader);
-    // El admin (ADMIN_WALLET) es superusuario: pasa cualquier gate de rol.
     if (!session.isAdmin && !roles.includes(session.role)) {
       throw new ForbiddenException("Insufficient role");
     }
     return session;
   }
 
+  private async loadSession(token: string): Promise<WalletSession | undefined> {
+    const result = await this.db.query<{ address: string; role: Role | null; company_approved: boolean | null; alias: string | null }>(
+      `select s.address, u.role, u.company_approved, u.alias
+       from auth_sessions s
+       left join users u on u.address = s.address
+       where s.token_hash = $1
+         and s.revoked_at is null
+         and s.expires_at > now()`,
+      [hashToken(token)],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      return undefined;
+    }
+    return {
+      token,
+      address: row.address,
+      role: row.role ?? "hunter",
+      isAdmin: this.isAdminWallet(row.address),
+      companyApproved: row.company_approved ?? false,
+      alias: row.alias ?? null,
+    };
+  }
+
+  private signInSite(origin?: string) {
+    const allowed = allowedOrigins();
+    const chosen = origin && allowed.includes(origin) ? origin : allowed[0] ?? "http://localhost:3000";
+    const url = new URL(chosen);
+    return { origin: url.origin, host: url.host };
+  }
+
   private isAdminWallet(address: string) {
     const adminWallet = process.env.ADMIN_WALLET?.toLowerCase();
     return Boolean(adminWallet) && adminWallet === address.toLowerCase();
-  }
-
-  private async resolveRole(address: string): Promise<Role> {
-    const existing = await this.db.query<{ role: Role }>(
-      "select role from users where address = $1",
-      [address],
-    );
-    return existing.rows[0]?.role ?? "hunter";
-  }
-
-  private async isCompanyApproved(address: string) {
-    const result = await this.db.query<{ company_approved: boolean }>(
-      "select company_approved from users where address = $1",
-      [address],
-    );
-    return result.rows[0]?.company_approved ?? false;
   }
 }

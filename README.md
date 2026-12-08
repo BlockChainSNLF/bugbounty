@@ -19,6 +19,29 @@ MVP local-first para una plataforma de bug bounty con:
 8. Arbitros votan.
 9. Backend indexa eventos y la UI refleja estado on-chain/off-chain.
 
+## Requisitos
+
+- Node.js 22.13 o más nuevo (Hardhat 3 no corre con versiones anteriores). La versión está fijada en `.nvmrc`.
+- Docker, para el Postgres local.
+
+## Comandos
+
+```bash
+npm install
+npm --prefix Contracts install
+docker compose up -d postgres
+
+npm run dev:api
+npm run dev:web
+npm run dev:admin
+
+npm --prefix Contracts test
+npm run build
+npm run lint
+```
+
+Si la web queda con caché vieja, borrar `apps/web/.next` antes de `npm run dev:web`.
+
 ## Arranque local
 
 1. Copiar `.env.example` a `.env`.

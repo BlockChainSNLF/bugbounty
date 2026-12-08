@@ -7,13 +7,18 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Post("auth/wallet/nonce")
-  nonce(@Body() body: { address: string }) {
-    return this.authService.createNonce(body.address);
+  nonce(@Body() body: { address: string }, @Headers("origin") origin?: string) {
+    return this.authService.createNonce(body?.address, origin);
   }
 
   @Post("auth/wallet/verify")
-  verify(@Body() body: { address: string; signature: `0x${string}` }) {
-    return this.authService.verify(body.address, body.signature);
+  verify(@Body() body: { address: string; signature: string }) {
+    return this.authService.verify(body?.address, body?.signature);
+  }
+
+  @Post("auth/logout")
+  logout(@Headers("authorization") authorization?: string) {
+    return this.authService.logout(authorization);
   }
 
   @Get("me")

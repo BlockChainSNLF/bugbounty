@@ -1,9 +1,9 @@
-import { Injectable, OnModuleInit } from "@nestjs/common";
+import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { Pool } from "pg";
 import type { QueryResultRow } from "pg";
 
 @Injectable()
-export class DatabaseService implements OnModuleInit {
+export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private readonly pool: Pool;
 
   constructor() {
@@ -96,15 +96,32 @@ export class DatabaseService implements OnModuleInit {
         last_block bigint not null default 0
       );
 
-      create table if not exists sessions (
-        token text primary key,
-        address text not null,
-        created_at timestamptz not null default now()
+      drop table if exists sessions;
+
+      create table if not exists auth_nonces (
+        address text primary key,
+        nonce text not null,
+        message text not null,
+        expires_at timestamptz not null
       );
+
+      create table if not exists auth_sessions (
+        token_hash text primary key,
+        address text not null,
+        created_at timestamptz not null default now(),
+        expires_at timestamptz not null,
+        revoked_at timestamptz
+      );
+
+      create index if not exists auth_sessions_address_idx on auth_sessions (address);
 
       alter table users add column if not exists alias text;
       alter table bounties add column if not exists out_of_scope text not null default '';
     `);
+  }
+
+  async onModuleDestroy() {
+    await this.pool.end();
   }
 
   async query<T extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]) {

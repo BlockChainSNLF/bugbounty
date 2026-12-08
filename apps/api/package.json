@@ -7,7 +7,8 @@
     "dev": "nest start --watch",
     "build": "nest build",
     "start": "node dist/main.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "nest build && node --test test/*.test.mjs"
   },
   "dependencies": {
     "@bugbounty/shared": "1.0.0",

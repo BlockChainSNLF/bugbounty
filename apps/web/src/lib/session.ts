@@ -149,6 +149,21 @@ export async function ensureWalletSession(expectedRoles?: string[]) {
   return session;
 }
 
+export async function logoutSession() {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const address = window.localStorage.getItem("bugbounty.address");
+  try {
+    await api("/auth/logout", { method: "POST" });
+  } catch {
+  }
+  if (address) {
+    window.localStorage.removeItem(cacheKey(address));
+  }
+  clearStoredSession();
+}
+
 export async function refreshSessionAlias(alias: string | null) {
   const verified = await api<Session>("/me", {
     method: "PATCH",

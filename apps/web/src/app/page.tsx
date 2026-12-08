@@ -104,21 +104,21 @@ export default function HomePage() {
               <span className="avatar" style={{ width: 34, height: 34 }}>BB</span>
               <div>
                 <div style={{ font: "600 14px var(--font-body)" }}>BugBounty Grid</div>
-                <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>Escrow & arbitration</div>
+                <div className="muted" style={{ fontSize: 13 }}>Escrow & arbitration</div>
               </div>
             </div>
             <span className="pill pill-success">Escrow active</span>
           </div>
           <div className="empty" style={{ marginTop: 18 }}>
             <div className="surface-kicker">Reward locked</div>
-            <div style={{ font: "700 34px var(--font-display)", color: "var(--ink)", marginTop: 6 }}>
+            <div style={{ font: "400 44px/1.1 var(--font-display)", color: "var(--ink)", marginTop: 6 }}>
               5.0 <span style={{ fontSize: 18, color: "var(--muted)" }}>ETH</span>
             </div>
           </div>
           <div className="grid" style={{ marginTop: 16, gap: 9 }}>
             <div className="list-row"><span style={{ color: "var(--ink)" }}>Report registered on-chain</span><span className="pill pill-success">ok</span></div>
             <div className="list-row"><span style={{ color: "var(--ink)" }}>Validated by company</span><span className="pill pill-success">ok</span></div>
-            <div className="list-row" style={{ borderColor: "var(--border-strong)" }}><span style={{ color: "var(--ink)" }}>Released to hunter</span><span className="pill pill-info">paid</span></div>
+            <div className="list-row" style={{ borderColor: "var(--accent)" }}><span style={{ color: "var(--ink)" }}>Released to hunter</span><span className="pill pill-info">paid</span></div>
           </div>
         </div>
       </section>

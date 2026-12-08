@@ -5,6 +5,9 @@ import { dirname, join } from "node:path";
 
 import { NestFactory } from "@nestjs/core";
 import { json, urlencoded } from "express";
+import type { NextFunction, Request, Response } from "express";
+
+import { MAX_ATTACHMENTS_PER_REPORT, MAX_ATTACHMENT_BYTES } from "@bugbounty/shared";
 
 import { AppModule } from "./app.module.js";
 
@@ -51,34 +54,29 @@ function loadEnvFile() {
 
 loadEnvFile();
 
+function bodyLimitBytes() {
+  const base64 = Math.ceil((MAX_ATTACHMENT_BYTES * MAX_ATTACHMENTS_PER_REPORT * 4) / 3);
+  return base64 + 1024 * 1024;
+}
+
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bodyParser: false });
-  app.use(json({ limit: "40mb" }));
-  app.use(urlencoded({ extended: true, limit: "40mb" }));
-  app.use((req: { method: string; url: string }, _res: unknown, next: () => void) => {
-    console.log(`${new Date().toISOString()} ${req.method} ${req.url}`);
+  const limit = bodyLimitBytes();
+  app.use(json({ limit }));
+  app.use(urlencoded({ extended: true, limit }));
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const started = Date.now();
+    res.on("finish", () => {
+      console.log(`${req.method} ${req.path} ${res.statusCode} ${Date.now() - started}ms`);
+    });
     next();
   });
-  const allowedOrigins = [
-    process.env.APP_URL ?? "http://localhost:3030",
-    process.env.ADMIN_APP_URL ?? "http://localhost:3001",
-  ];
+  const allowedOrigins = [process.env.APP_URL, process.env.ADMIN_APP_URL].filter((value): value is string => Boolean(value));
   console.log("CORS allowed origins:", allowedOrigins);
-  app.use((req: { method: string; headers: Record<string, string> }, res: { setHeader(k: string, v: string): void; status(c: number): { end(): void } }, next: () => void) => {
-    const origin = req.headers["origin"];
-    if (!origin || allowedOrigins.includes(origin)) {
-      res.setHeader("Access-Control-Allow-Origin", origin ?? allowedOrigins[0]);
-      res.setHeader("Access-Control-Allow-Credentials", "true");
-      res.setHeader("Access-Control-Allow-Methods", "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-    } else {
-      console.warn(`CORS rejected origin: ${origin}`);
-    }
-    if (req.method === "OPTIONS") {
-      res.status(204).end();
-      return;
-    }
-    next();
+  app.enableCors({
+    origin: allowedOrigins,
+    methods: ["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
   });
   await app.listen(Number(process.env.API_PORT ?? 4000));
 }

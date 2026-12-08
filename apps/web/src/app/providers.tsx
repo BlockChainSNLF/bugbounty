@@ -2,7 +2,7 @@
 
 import "@rainbow-me/rainbowkit/styles.css";
 
-import { RainbowKitProvider, darkTheme } from "@rainbow-me/rainbowkit";
+import { RainbowKitProvider, darkTheme, lightTheme } from "@rainbow-me/rainbowkit";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useState } from "react";
@@ -10,12 +10,10 @@ import { WagmiProvider } from "wagmi";
 
 import { wagmiConfig } from "../lib/wagmi";
 
-const auroraTheme = darkTheme({
-  accentColor: "#2f6f8f",
-  accentColorForeground: "#04101f",
-  borderRadius: "medium",
-  overlayBlur: "small",
-});
+const walletTheme = {
+  lightMode: lightTheme({ accentColor: "#0b5d63", accentColorForeground: "#ffffff", borderRadius: "small", overlayBlur: "small" }),
+  darkMode: darkTheme({ accentColor: "#5fb3ad", accentColorForeground: "#061a1b", borderRadius: "small", overlayBlur: "small" }),
+};
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(() => new QueryClient());
@@ -24,7 +22,7 @@ export function Providers({ children }: { children: ReactNode }) {
     <WagmiProvider config={wagmiConfig}>
       <QueryClientProvider client={queryClient}>
         <RainbowKitProvider
-          theme={auroraTheme}
+          theme={walletTheme}
           modalSize="compact"
           appInfo={{ disclaimer: () => null }}
         >

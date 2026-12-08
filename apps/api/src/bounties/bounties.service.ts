@@ -237,7 +237,17 @@ export class BountiesService {
     }));
   }
 
-  async getReports(address: string) {
+  async getReports(address: string, actor: { address: string; isAdmin: boolean }) {
+    const bounty = await this.db.query<{ company_address: string }>(
+      "select company_address from bounties where address = $1",
+      [address.toLowerCase()],
+    );
+    if (!bounty.rows[0]) {
+      throw new NotFoundException("Bounty not found");
+    }
+    if (!actor.isAdmin && bounty.rows[0].company_address.toLowerCase() !== actor.address.toLowerCase()) {
+      throw new ForbiddenException("Only the bounty's company can list its reports");
+    }
     const result = await this.db.query(
       "select * from reports where bounty_address = $1 order by created_at desc",
       [address.toLowerCase()],

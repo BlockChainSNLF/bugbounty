@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { disputeResultLabels, disputeAbi } from "@bugbounty/shared/contracts";
 
 import { api } from "../lib/api";
+import { SESSION_EVENT } from "../lib/session";
 import { waitForTransactionReceipt, walletErrorMessage, writeContractAction } from "../lib/wallet";
 import { AddressDisplay } from "./address-display";
 import { useToast } from "./toast";
@@ -82,6 +83,12 @@ export function ArbitratorPanel() {
     }
 
     void load();
+    window.addEventListener(SESSION_EVENT, load);
+    window.addEventListener("storage", load);
+    return () => {
+      window.removeEventListener(SESSION_EVENT, load);
+      window.removeEventListener("storage", load);
+    };
   }, []);
 
   const assignedDisputes = useMemo(() => {

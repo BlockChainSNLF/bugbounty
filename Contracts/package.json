@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "test": "hardhat test",
+    "test": "hardhat test test/Bounty.ts test/DisputeContract.ts",
+    "test:live": "hardhat test test/BountyLive.ts",
     "node": "hardhat node",
     "bootstrap:local": "hardhat run scripts/bootstrap-local.ts --network localhost",
     "bootstrap:sepolia": "hardhat run scripts/bootstrap-sepolia.ts --network sepolia"

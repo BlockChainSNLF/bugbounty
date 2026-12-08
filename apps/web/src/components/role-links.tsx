@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useDisconnect } from "wagmi";
 
-import { SESSION_EVENT, getStoredSession, refreshSessionAlias } from "../lib/session";
+import { SESSION_EVENT, getStoredSession, logoutSession, refreshSessionAlias } from "../lib/session";
 import { getWalletAccounts, promptAccountSelection, watchWalletAccounts } from "../lib/wallet";
 import { explorerAddressUrl, shortHash } from "../lib/explorer";
 
@@ -246,7 +246,7 @@ export function RoleLinks() {
                     address={account.address}
                     onDisconnect={() => {
                       setMenuOpen(false);
-                      disconnect();
+                      void logoutSession().finally(() => disconnect());
                       router.push("/");
                     }}
                   />

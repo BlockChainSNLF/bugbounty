@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { formatEther } from "viem";
 
 import { api } from "../lib/api";
 import { disputeAbi } from "@bugbounty/shared/contracts";
@@ -82,8 +83,8 @@ function AdminLogin({ onSession }: { onSession(session: Session): void }) {
   return (
     <section className="login-screen">
       <div className="login-panel">
-        <span className="eyebrow">Internal grid</span>
-        <h1>Admin Console</h1>
+        <span className="eyebrow">BugBounty Grid</span>
+        <h1>Admin console</h1>
         {accounts.length > 1 ? (
           <label>
             <span>Active wallet</span>
@@ -358,7 +359,7 @@ export default function AdminPage() {
           <button
             className="session-exit"
             onClick={() => {
-              clearAdminSession();
+              void api("/auth/logout", { method: "POST" }).catch(() => undefined).finally(clearAdminSession);
               setOverview(null);
               setOverviewError(null);
               setSession(null);
@@ -432,7 +433,7 @@ export default function AdminPage() {
                   <strong>{bounty.title}</strong>
                   <span>{trimAddress(bounty.company_address)} · {bounty.report_count} reports</span>
                 </div>
-                <span>{bounty.reward_wei} wei</span>
+                <span>{formatEther(BigInt(bounty.reward_wei))} ETH</span>
               </div>
             )) : <p>No bounties registered.</p>}
           </div>

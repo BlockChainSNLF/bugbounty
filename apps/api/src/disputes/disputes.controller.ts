@@ -12,8 +12,8 @@ export class DisputesController {
 
   @Get()
   async list(@Headers("authorization") authorization: string | undefined) {
-    await this.authService.requireRole(authorization, ["arbitrator", "admin"]);
-    return this.disputesService.list();
+    const session = await this.authService.requireRole(authorization, ["arbitrator", "admin"]);
+    return this.disputesService.listFor(session);
   }
 
   @Get(":id")
@@ -21,8 +21,8 @@ export class DisputesController {
     @Headers("authorization") authorization: string | undefined,
     @Param("id") id: string,
   ) {
-    await this.authService.requireRole(authorization, ["arbitrator", "admin", "company", "hunter"]);
-    return this.disputesService.getById(id);
+    const session = await this.authService.requireSession(authorization);
+    return this.disputesService.getForViewer(id, session);
   }
 
   @Post(":id/vote-intent")

@@ -53,8 +53,6 @@ export function WalletSessionSync() {
       return;
     }
     lastLoggedIn.current = normalized;
-    // Only redirect to role home on a fresh login (no prior session for this address).
-    // If the user already had a session they're navigating intentionally — keep them where they are.
     const alreadyHadSession = stored?.address.toLowerCase() === normalized;
     void ensureWalletSession()
       .then((session) => {
@@ -65,8 +63,10 @@ export function WalletSessionSync() {
             return;
           }
         }
-        if (!alreadyHadSession) {
-          router.replace(ROLE_HOME[session.role] ?? "/");
+        const home = ROLE_HOME[session.role] ?? "/";
+        const onOtherRoleHome = PROTECTED_PATHS.some((path) => pathname.startsWith(path)) && !pathname.startsWith(home);
+        if ((!alreadyHadSession && pathname === "/") || onOtherRoleHome) {
+          router.replace(home);
         }
       })
       .catch((caught) => {
