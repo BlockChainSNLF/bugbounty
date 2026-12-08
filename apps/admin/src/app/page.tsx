@@ -359,7 +359,7 @@ export default function AdminPage() {
           <button
             className="session-exit"
             onClick={() => {
-              clearAdminSession();
+              void api("/auth/logout", { method: "POST" }).catch(() => undefined).finally(clearAdminSession);
               setOverview(null);
               setOverviewError(null);
               setSession(null);

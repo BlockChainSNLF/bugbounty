@@ -2,18 +2,50 @@ import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/commo
 import { createPublicClient, http } from "viem";
 
 import { disputeAbi } from "@bugbounty/shared";
+import type { WalletSession } from "@bugbounty/shared";
 
 import { DatabaseService } from "../db/database.service.js";
 
 type DisputeDetails = {
   id: string;
   dispute_id_on_chain: string | number;
+  bounty_address: string;
+  hunter_address: string;
   [key: string]: unknown;
 };
 
 @Injectable()
 export class DisputesService {
   constructor(private readonly db: DatabaseService) {}
+
+  async listFor(session: WalletSession) {
+    const all = await this.list();
+    if (session.isAdmin) {
+      return all;
+    }
+    const actor = session.address.toLowerCase();
+    return all.filter((dispute) => dispute.assignedArbitrators.includes(actor));
+  }
+
+  async getForViewer(id: string, session: WalletSession) {
+    const dispute = await this.getById(id);
+    if (session.isAdmin) {
+      return dispute;
+    }
+    const actor = session.address.toLowerCase();
+    const company = await this.db.query<{ company_address: string }>(
+      "select company_address from bounties where address = $1",
+      [String(dispute.bounty_address).toLowerCase()],
+    );
+    const allowed =
+      String(dispute.hunter_address).toLowerCase() === actor ||
+      company.rows[0]?.company_address.toLowerCase() === actor ||
+      dispute.assignedArbitrators.includes(actor);
+    if (!allowed) {
+      throw new ForbiddenException("You are not a participant in this dispute");
+    }
+    return dispute;
+  }
 
   async list() {
     const result = await this.db.query(
@@ -76,8 +108,7 @@ export class DisputesService {
       throw new NotFoundException("Dispute contract is not configured");
     }
     const dispute = await this.getById(id);
-    const assigned = Array.isArray(dispute.assignedArbitrators) ? dispute.assignedArbitrators as string[] : [];
-    if (!assigned.includes(actorAddress.toLowerCase())) {
+    if (!dispute.assignedArbitrators.includes(actorAddress.toLowerCase())) {
       throw new ForbiddenException("This account is not assigned to this dispute");
     }
 
@@ -98,8 +129,7 @@ export class DisputesService {
       throw new NotFoundException("Dispute contract is not configured");
     }
     const dispute = await this.getById(id);
-    const assigned = Array.isArray(dispute.assignedArbitrators) ? dispute.assignedArbitrators as string[] : [];
-    if (!assigned.includes(actorAddress.toLowerCase())) {
+    if (!dispute.assignedArbitrators.includes(actorAddress.toLowerCase())) {
       throw new ForbiddenException("This account is not assigned to this dispute");
     }
 
@@ -127,7 +157,7 @@ export class DisputesService {
     };
   }
 
-  private async getAssignedArbitrators(disputeId: string | number) {
+  async getAssignedArbitrators(disputeId: string | number) {
     const disputeAddress = process.env.DISPUTE_ADDRESS as `0x${string}` | undefined;
     const rpcUrl = process.env.RPC_URL;
     if (!disputeAddress || !rpcUrl) {

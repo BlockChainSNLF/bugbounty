@@ -15,6 +15,7 @@ import {
 import type { WalletSession } from "@bugbounty/shared";
 
 import { DatabaseService } from "../db/database.service.js";
+import { DisputesService } from "../disputes/disputes.service.js";
 import { StorageService } from "../storage/storage.service.js";
 
 type AttachmentDto = {
@@ -35,6 +36,7 @@ export class ReportsService {
   constructor(
     private readonly db: DatabaseService,
     private readonly storageService: StorageService,
+    private readonly disputesService: DisputesService,
   ) {}
 
   async create(payload: {
@@ -137,10 +139,13 @@ export class ReportsService {
   }
 
   async assertCanViewReport(session: WalletSession, reportId: string) {
-    const result = await this.db.query<{ author_address: string; company_address: string }>(
-      `select r.author_address, b.company_address
+    const result = await this.db.query<{ author_address: string; company_address: string; dispute_id_on_chain: string | null }>(
+      `select r.author_address, b.company_address, d.dispute_id_on_chain
        from reports r
        join bounties b on b.address = r.bounty_address
+       left join disputes d
+         on d.bounty_address = r.bounty_address
+        and d.report_id_on_chain = r.report_id_on_chain
        where r.id = $1`,
       [reportId],
     );
@@ -149,12 +154,13 @@ export class ReportsService {
       throw new NotFoundException("Report not found");
     }
     const actor = session.address.toLowerCase();
-    const allowed =
-      session.isAdmin ||
-      session.role === "arbitrator" ||
-      row.author_address.toLowerCase() === actor ||
-      row.company_address.toLowerCase() === actor;
-    if (!allowed) {
+    if (session.isAdmin || row.author_address.toLowerCase() === actor || row.company_address.toLowerCase() === actor) {
+      return;
+    }
+    const assigned = row.dispute_id_on_chain !== null
+      ? await this.disputesService.getAssignedArbitrators(row.dispute_id_on_chain)
+      : [];
+    if (!assigned.includes(actor)) {
       throw new ForbiddenException("You don't have permission to view this report");
     }
   }
