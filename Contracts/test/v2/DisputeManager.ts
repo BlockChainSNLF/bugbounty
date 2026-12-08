@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { network } from "hardhat";
-import { parseEther, zeroHash } from "viem";
+import { getAddress, parseEther, zeroHash } from "viem";
 
 const FEE = parseEther("0.01");
 const VOTING = 3 * 24 * 60 * 60;
@@ -153,7 +153,12 @@ describe("DisputeManager", async function () {
     await testClient.mine({ blocks: 1 });
     await manager.write.resolve([1n]);
     for (const voter of arbitrators.slice(0, 3)) {
-      await manager.write.claimFee([1n], { account: voter.account });
+      await viem.assertions.emitWithArgs(
+        manager.write.claimFee([1n], { account: voter.account }),
+        manager,
+        "FeeClaimed",
+        [1n, getAddress(voter.account.address), 33n],
+      );
       assert.equal(await manager.read.credits([voter.account.address]), 33n);
     }
     await viem.assertions.revertWithCustomError(manager.write.claimFee([1n], { account: arbitrators[0].account }), manager, "NothingToClaim");

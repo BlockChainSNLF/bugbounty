@@ -78,6 +78,7 @@ contract DisputeManager is IArbitrator, Ownable2Step, ReentrancyGuard {
     );
     event VoteCast(uint256 indexed disputeId, address indexed arbitrator, bool upheld);
     event DisputeResolved(uint256 indexed disputeId, Ruling ruling, uint32 upheld, uint32 dismissed);
+    event FeeClaimed(uint256 indexed disputeId, address indexed arbitrator, uint256 amount);
     event Credited(address indexed account, uint256 amount, uint8 reason);
     event Withdrawn(address indexed account, uint256 amount);
 
@@ -251,6 +252,7 @@ contract DisputeManager is IArbitrator, Ownable2Step, ReentrancyGuard {
         uint96 share = d.pot / (d.upheld + d.dismissed);
         d.paidOut += share;
         _credit(msg.sender, share, CREDIT_FEE_SHARE);
+        emit FeeClaimed(disputeId, msg.sender, share);
     }
 
     function withdraw() external nonReentrant {
