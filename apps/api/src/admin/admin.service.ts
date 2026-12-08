@@ -1,135 +1,66 @@
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable } from "@nestjs/common";
+import { isAddress } from "viem";
 
+import { managerIntent, registryIntent } from "../chain/intents.js";
 import { DatabaseService } from "../db/database.service.js";
-import { ContractsService } from "../contracts/contracts.service.js";
+
+function address(value: unknown) {
+  if (typeof value !== "string" || !isAddress(value)) throw new BadRequestException("Invalid address");
+  return value.toLowerCase();
+}
 
 @Injectable()
 export class AdminService {
-  constructor(
-    private readonly db: DatabaseService,
-    private readonly contractsService: ContractsService,
-  ) {}
+  constructor(private readonly db: DatabaseService) {}
 
-  async approveCompany(address: string) {
-    await this.db.query(
-      `insert into users (address, role, company_approved)
-       values ($1, 'company', true)
-       on conflict (address) do update
-       set role = 'company',
-           company_approved = true`,
-      [address.toLowerCase()],
-    );
-    return { address: address.toLowerCase(), approved: true };
+  approveCompanyIntent(company: unknown) {
+    return { intent: registryIntent("approveCompany", [address(company)]) };
   }
 
-  async registerArbitrator(address: string) {
-    const contract = process.env.DISPUTE_ADDRESS;
-    if (!contract) {
-      throw new Error("DISPUTE_ADDRESS is not configured");
-    }
-    await this.db.query(
-      `insert into users (address, role, company_approved)
-       values ($1, 'arbitrator', false)
-       on conflict (address) do update
-       set role = 'arbitrator'`,
-      [address.toLowerCase()],
-    );
-    return {
-      address: address.toLowerCase(),
-      role: "arbitrator",
-      nextAction: {
-        contract,
-        method: "registerArbitrator",
-        args: [address.toLowerCase()],
-      },
-    };
+  revokeCompanyIntent(company: unknown) {
+    return { intent: registryIntent("revokeCompany", [address(company)]) };
   }
 
-  async removeCompany(address: string) {
-    await this.db.query(
-      `update users set role = 'hunter', company_approved = false
-       where address = $1 and role = 'company'`,
-      [address.toLowerCase()],
-    );
-    return { address: address.toLowerCase(), removed: true };
+  addArbitratorIntent(arbitrator: unknown) {
+    return { intent: managerIntent("addArbitrator", [address(arbitrator)]) };
   }
 
-  async removeArbitrator(address: string) {
-    const contract = process.env.DISPUTE_ADDRESS;
-    if (!contract) {
-      throw new Error("DISPUTE_ADDRESS is not configured");
-    }
-    await this.db.query(
-      `delete from users
-       where address = $1
-         and role = 'arbitrator'`,
-      [address.toLowerCase()],
-    );
-
-    return {
-      address: address.toLowerCase(),
-      removed: true,
-      nextAction: {
-        contract,
-        method: "removeArbitrator",
-        args: [address.toLowerCase()],
-      },
-    };
-  }
-
-  async sync() {
-    return this.contractsService.syncConfiguredContracts();
+  removeArbitratorIntent(arbitrator: unknown) {
+    return { intent: managerIntent("removeArbitrator", [address(arbitrator)]) };
   }
 
   async overview() {
-    const [companies, arbitrators, bounties, disputes] = await Promise.all([
+    const [companies, arbitrators, bounties, disputes, owners] = await Promise.all([
+      this.db.query("select c.address, c.approved, u.alias from companies c left join users u on u.address = c.address order by c.approved desc, c.address"),
       this.db.query(
-        `select address, role, company_approved, created_at
-         from users
-         where role = 'company'
-         order by company_approved desc, created_at desc`,
+        `select a.address, a.since_seq::text as since_seq, a.removed_seq::text as removed_seq, (a.removed_seq = 0) as active, u.alias
+         from arbitrators a left join users u on u.address = a.address
+         order by (a.removed_seq = 0) desc, a.since_seq`,
       ),
       this.db.query(
-        `select address, role, created_at
-         from users
-         where role = 'arbitrator'
-         order by created_at desc`,
+        `select b.bounty_id::text as bounty_id, b.company, coalesce(m.title, 'Untitled bounty') as title, b.reward::text as reward,
+                b.escrow::text as escrow, b.reserved::text as reserved,
+                (select count(*) from reports r where r.bounty_id = b.bounty_id)::int as report_count
+         from bounties b left join bounty_metadata m on m.metadata_hash = b.metadata_hash and m.company = b.company
+         order by b.bounty_id desc limit 50`,
       ),
       this.db.query(
-        `select
-           b.address,
-           b.title,
-           b.reward_wei,
-           b.company_address,
-           b.created_at,
-           count(r.id)::int as report_count
-         from bounties b
-         left join reports r on r.bounty_address = b.address
-         group by b.address
-         order by b.created_at desc`,
-      ),
-      this.db.query(
-        `select
-           d.id,
-           d.status,
-           d.result,
-           d.votes_cast,
-           d.created_at,
-           d.bounty_address,
-           d.hunter_address,
-           b.title as bounty_title
+        `select d.dispute_id::text as dispute_id, d.ruling, d.upheld, d.dismissed, d.quorum, d.deadline, d.hunter,
+                coalesce(m.title, 'Untitled bounty') as bounty_title
          from disputes d
-         left join bounties b on b.address = d.bounty_address
-         order by d.created_at desc
-         limit 12`,
+         join reports r on r.report_id = d.report_id
+         join bounties b on b.bounty_id = r.bounty_id
+         left join bounty_metadata m on m.metadata_hash = b.metadata_hash and m.company = b.company
+         order by d.dispute_id desc limit 50`,
       ),
+      this.db.query("select contract, owner from contract_owners"),
     ]);
-
     return {
       companies: companies.rows,
       arbitrators: arbitrators.rows,
       bounties: bounties.rows,
       disputes: disputes.rows,
+      owners: owners.rows,
     };
   }
 }

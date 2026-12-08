@@ -100,9 +100,9 @@ export function CompanyWorkspace() {
             <p className="eyebrow" style={{ margin: "0 0 18px" }}>What happens when you publish</p>
             <div style={{ display: "grid", gap: 16 }}>
               {[
-                "A contract is deployed with the reward locked in escrow.",
+                "The reward and one dispute fee are locked in escrow.",
                 "Hunters can see the bounty and submit reports.",
-                "Accept to pay automatically or reject (which can be disputed).",
+                "Accept to pay, or reject with a reason. Each valid report is paid.",
               ].map((text, i) => (
                 <div key={i} style={{ display: "flex", gap: 14 }}>
                   <span style={{ font: "400 20px/1.1 var(--font-display)", color: "var(--accent)", minWidth: 18, flexShrink: 0 }}>{i + 1}</span>

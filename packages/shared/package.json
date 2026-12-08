@@ -10,10 +10,6 @@
       "types": "./src/index.ts",
       "default": "./dist/index.js"
     },
-    "./contracts": {
-      "types": "./src/contracts.ts",
-      "default": "./dist/contracts.js"
-    },
     "./contracts-v2": {
       "types": "./src/contracts-v2.ts",
       "default": "./dist/contracts-v2.js"

@@ -4,13 +4,10 @@
   "type": "module",
   "scripts": {
     "test": "hardhat test",
-    "test:live": "hardhat test test-live/BountyLive.ts",
     "export:abis": "hardhat compile && node scripts/export-abis.mjs",
     "node": "hardhat node",
-    "bootstrap:local": "hardhat run scripts/bootstrap-local.ts --network localhost",
-    "bootstrap:sepolia": "hardhat run scripts/bootstrap-sepolia.ts --network sepolia",
-    "deploy:v2:local": "hardhat run scripts/bootstrap-v2.ts --network localhost",
-    "deploy:v2:sepolia": "hardhat run scripts/bootstrap-v2.ts --network sepolia"
+    "deploy:local": "hardhat run scripts/deploy.ts --network localhost",
+    "deploy:sepolia": "hardhat run scripts/deploy.ts --network sepolia"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-ignition": "^3.1.6",

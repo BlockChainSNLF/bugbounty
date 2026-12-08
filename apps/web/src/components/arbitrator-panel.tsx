@@ -1,305 +1,175 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-
-import { disputeResultLabels, disputeAbi } from "@bugbounty/shared/contracts";
+import Link from "next/link";
+import { useEffect, useState } from "react";
 
 import { api } from "../lib/api";
-import { SESSION_EVENT } from "../lib/session";
-import { waitForTransactionReceipt, walletErrorMessage, writeContractAction } from "../lib/wallet";
+import type { Intent } from "../lib/intents";
+import { getStoredSession, SESSION_EVENT } from "../lib/session";
 import { AddressDisplay } from "./address-display";
-import { useToast } from "./toast";
+import { CreditsPanel, StatusPill, eth, formatDate, useIntentRunner } from "./ui";
 
-type Session = {
-  address: string;
-  role: string;
-};
-
-type Vote = {
-  arbitrator_address: string;
-  arbitrator_alias: string | null;
-  vote_result: string;
-  created_at: string;
-};
+type Vote = { arbitrator: string; alias: string | null; upheld: boolean };
 
 type Dispute = {
-  id: string;
-  status: string;
-  result: string | null;
-  bounty_address?: string | null;
-  bounty_title?: string | null;
-  report_uuid?: string | null;
-  report_title?: string | null;
-  report_description?: string | null;
-  report_status?: string | null;
-  assignedArbitrators: string[];
-  votes?: Vote[];
+  dispute_id: string;
+  hunter: string;
+  hunter_alias: string | null;
+  company: string;
+  company_alias: string | null;
+  eligible: number;
+  quorum: number;
+  deadline: string;
+  upheld: number;
+  dismissed: number;
+  ruling: string;
+  pot: string;
+  evidence: string | null;
+  commitment: string | null;
+  report_title: string;
+  report_description: string | null;
+  bounty_title: string;
+  can_vote: boolean;
+  my_vote: boolean | null;
+  my_fee_claimed: boolean | null;
+  votes: Vote[];
 };
 
 export function ArbitratorPanel() {
-  const [session, setSession] = useState<Session | null>(null);
+  const [session, setSession] = useState<{ address: string; role: string } | null>(null);
   const [disputes, setDisputes] = useState<Dispute[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [pendingVoteId, setPendingVoteId] = useState<string | null>(null);
-  const toast = useToast();
-  const mountedRef = useRef(true);
+  const [tick, setTick] = useState(0);
+  const { run, pending } = useIntentRunner();
+  const reload = () => setTick((value) => value + 1);
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  async function loadDisputes() {
-    const allDisputes = await api<Dispute[]>("/disputes");
-    if (mountedRef.current) setDisputes(allDisputes);
-    return allDisputes;
-  }
-
-  useEffect(() => {
+    let cancelled = false;
     async function load() {
+      const stored = getStoredSession();
+      if (!stored) {
+        if (!cancelled) { setSession(null); setLoading(false); }
+        return;
+      }
       try {
-        setLoading(true);
-        setError(null);
-
-        const token = window.localStorage.getItem("bugbounty.token");
-        if (!token) {
-          setSession(null);
-          return;
-        }
-
-        const me = await api<Session>("/me");
-        setSession(me);
-        await loadDisputes();
+        const [me, rows] = await Promise.all([
+          api<{ address: string; role: string }>("/me"),
+          api<Dispute[]>("/disputes"),
+        ]);
+        if (!cancelled) { setSession(me); setDisputes(rows); setError(null); }
       } catch (caught) {
-        window.localStorage.removeItem("bugbounty.token");
-        window.localStorage.removeItem("bugbounty.role");
-        window.localStorage.removeItem("bugbounty.address");
-        setSession(null);
-        setError(caught instanceof Error ? caught.message : "Could not load your disputes");
+        if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not load your disputes");
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
-
     void load();
     window.addEventListener(SESSION_EVENT, load);
     window.addEventListener("storage", load);
     return () => {
+      cancelled = true;
       window.removeEventListener(SESSION_EVENT, load);
       window.removeEventListener("storage", load);
     };
-  }, []);
-
-  const assignedDisputes = useMemo(() => {
-    if (!session) {
-      return [] as Dispute[];
-    }
-    const address = session.address.toLowerCase();
-    return disputes.filter((dispute) => dispute.assignedArbitrators?.includes(address));
-  }, [disputes, session]);
-
-  async function castVote(dispute: Dispute, voteResult: 0 | 1) {
-    if (!session) {
-      setError("Session not available. Please sign in again.");
-      return;
-    }
-
-    try {
-      setPendingVoteId(dispute.id);
-      setError(null);
-
-      const intent = await api<{
-        nextAction: {
-          contract: `0x${string}`;
-          method: string;
-          args: [bigint | number | string, bigint | number | string];
-        };
-      }>(`/disputes/${dispute.id}/vote-intent`, {
-        method: "POST",
-        body: JSON.stringify({ voteResult }),
-      });
-
-      const hash = await writeContractAction({
-        address: intent.nextAction.contract,
-        abi: disputeAbi,
-        functionName: intent.nextAction.method,
-        args: intent.nextAction.args,
-        account: session.address as `0x${string}`,
-      });
-      toast.showTx("Registering vote…", hash);
-      await waitForTransactionReceipt(hash);
-
-      if (dispute.bounty_address) {
-        try {
-          await api(`/bounties/${dispute.bounty_address}/sync`, { method: "POST" });
-        } catch (caught) {
-          console.error("dispute sync after vote failed", caught);
-        }
-      }
-      const updatedDisputes = await loadDisputes();
-      const updatedDispute = updatedDisputes.find((entry) => entry.id === dispute.id);
-      const upheldVotes = updatedDispute?.votes?.filter((vote) => vote.vote_result === "UPHELD").length ?? 0;
-      const dismissedVotes = updatedDispute?.votes?.filter((vote) => vote.vote_result === "DISMISSED").length ?? 0;
-
-      if (updatedDispute && updatedDispute.status !== "FINALIZED" && (upheldVotes >= 2 || dismissedVotes >= 2)) {
-        const finalizeIntent = await api<{
-          nextAction: {
-            contract: `0x${string}`;
-            method: string;
-            args: [bigint | number | string];
-          };
-        }>(`/disputes/${updatedDispute.id}/finalize-intent`, {
-          method: "POST",
-        });
-        const finalizeHash = await writeContractAction({
-          address: finalizeIntent.nextAction.contract,
-          abi: disputeAbi,
-          functionName: finalizeIntent.nextAction.method,
-          args: finalizeIntent.nextAction.args,
-          account: session.address as `0x${string}`,
-        });
-        toast.showTx("Closing dispute…", finalizeHash);
-        await waitForTransactionReceipt(finalizeHash);
-        if (updatedDispute.bounty_address) {
-          try {
-            await api(`/bounties/${updatedDispute.bounty_address}/sync`, { method: "POST" });
-          } catch (caught) {
-            console.error("dispute sync after finalize failed", caught);
-          }
-        }
-        await loadDisputes();
-        toast.showSuccess("Vote registered and dispute closed by majority.");
-        return;
-      }
-
-      toast.showSuccess("Vote registered.");
-    } catch (caught) {
-      setError(walletErrorMessage(caught, "Could not register your vote"));
-    } finally {
-      setPendingVoteId(null);
-    }
-  }
+  }, [tick]);
 
   if (loading) {
-    return <div className="panel"><p className="muted">Loading assigned disputes...</p></div>;
+    return <div className="panel"><p className="muted" style={{ margin: 0 }}>Loading disputes…</p></div>;
   }
 
   if (!session) {
     return (
       <div className="panel">
         <h2>Arbitrator panel</h2>
-        <p className="muted">Sign in with your assigned account to view your cases and vote.</p>
+        <p className="muted">Connect an arbitrator wallet to see the disputes you can vote on.</p>
         {error ? <p className="danger">{error}</p> : null}
-      </div>
-    );
-  }
-
-  if (session.role !== "arbitrator") {
-    return (
-      <div className="panel">
-        <h2>Arbitrator panel</h2>
-        <p className="muted">This account doesn't have arbitration permissions.</p>
       </div>
     );
   }
 
   return (
     <section className="grid">
-      <div className="panel">
-        <div className="stack-row">
-          <div>
-            <h3>Arbitrator panel</h3>
-            <p className="muted" style={{ margin: "6px 0 0" }}>Review assigned cases and cast your decision from this screen.</p>
-          </div>
-          <div className="badge"><span>Account</span><AddressDisplay address={session.address} link={false} /></div>
-        </div>
-      </div>
-
-      {error ? <div className="panel"><p className="danger">{error}</p></div> : null}
-
-      {assignedDisputes.length === 0 ? (
+      <CreditsPanel refreshKey={tick} />
+      {error ? <p className="danger">{error}</p> : null}
+      {!disputes.length ? (
         <div className="empty">
-          <h3>No assigned disputes</h3>
-          <p>When a case is assigned to you, it will appear here with evidence and voting options.</p>
+          <h3>No disputes for you</h3>
+          <p>Disputes opened while you are an arbitrator appear here. You vote on every dispute you are eligible for.</p>
         </div>
-      ) : (
-        assignedDisputes.map((dispute) => {
-          const myVote = dispute.votes?.find((vote) => vote.arbitrator_address.toLowerCase() === session.address.toLowerCase());
-          const isFinalized = dispute.status === "FINALIZED";
-          const votingDisabled = pendingVoteId === dispute.id || isFinalized || Boolean(myVote);
-          return (
-          <article className="panel grid" key={dispute.id}>
+      ) : null}
+      {disputes.map((dispute) => {
+        const open = dispute.ruling === "NONE";
+        const deadlinePassed = new Date(dispute.deadline).getTime() < Date.now();
+        const decided = dispute.upheld >= dispute.quorum || dispute.dismissed >= dispute.quorum;
+        const canVote = open && dispute.can_vote && dispute.my_vote === null && !deadlinePassed;
+        const canResolve = open && (decided || deadlinePassed);
+        const canClaim = (dispute.ruling === "UPHELD" || dispute.ruling === "DISMISSED") && dispute.my_vote !== null && !dispute.my_fee_claimed;
+        return (
+          <article className="panel grid" key={dispute.dispute_id}>
             <div className="stack-row">
               <div>
-                <h3>{dispute.report_title ?? "Untitled dispute"}</h3>
-                <p className="muted">{dispute.bounty_title ?? "Unnamed bounty"}</p>
+                <p className="eyebrow" style={{ margin: "0 0 4px" }}>{dispute.bounty_title} · dispute #{dispute.dispute_id}</p>
+                <h3 style={{ margin: 0 }}>{dispute.report_title}</h3>
+                <span className="muted" style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6, alignItems: "baseline" }}>
+                  hunter <AddressDisplay address={dispute.hunter} alias={dispute.hunter_alias} link={false} />
+                  · company <AddressDisplay address={dispute.company} alias={dispute.company_alias} link={false} />
+                </span>
               </div>
               <div className="row-actions">
-                {dispute.report_uuid ? <a className="tx-link" href={`/reports/${dispute.report_uuid}`}>View evidence</a> : null}
-                <div className="badge">
-                  <span>Status</span>
-                  <span>{dispute.status}</span>
-                </div>
+                {dispute.commitment ? <Link className="tx-link" href={`/reports/${dispute.commitment}`}>Read the report</Link> : null}
+                <StatusPill status={dispute.ruling} />
               </div>
             </div>
 
-            <p>{dispute.report_description ?? "No description available."}</p>
+            {dispute.report_description ? <p style={{ margin: 0, maxWidth: "70ch" }}>{dispute.report_description}</p> : null}
+            {dispute.evidence ? (
+              <div style={{ padding: "12px 14px", background: "var(--surface2)", borderRadius: 6 }}>
+                <strong style={{ font: "600 13px var(--font-body)", color: "var(--muted)" }}>Hunter's argument</strong>
+                <p style={{ margin: "6px 0 0", whiteSpace: "pre-wrap" }}>{dispute.evidence}</p>
+              </div>
+            ) : null}
 
-            <div className="grid dispute-meta">
-              <div>
-                <strong>Report</strong>
-                <p className="muted">{dispute.report_status ?? "No status"}</p>
-              </div>
-              <div>
-                <strong>Result</strong>
-                <p className="muted">{dispute.result ?? "Pending"}</p>
-              </div>
-              <div>
-                <strong>Reference</strong>
-                <p className="mono">{dispute.id}</p>
-              </div>
+            <div className="dispute-meta">
+              <div><strong>For the hunter</strong><span>{dispute.upheld} of {dispute.quorum} needed</span></div>
+              <div><strong>For the company</strong><span>{dispute.dismissed} of {dispute.quorum} needed</span></div>
+              <div><strong>{open ? "Voting closes" : "Voting closed"}</strong><span>{formatDate(dispute.deadline)}</span></div>
+              <div><strong>Fee pot</strong><span>{eth(dispute.pot)} split among voters</span></div>
             </div>
 
-            <div className="grid">
-              <strong>Registered votes</strong>
-              {dispute.votes && dispute.votes.length > 0 ? (
-                dispute.votes.map((vote) => (
-                  <div className="list-row" key={`${dispute.id}-${vote.arbitrator_address}`}>
-                    <AddressDisplay address={vote.arbitrator_address} alias={vote.arbitrator_alias} link={false} />
-                    <span className={`pill ${vote.vote_result === "UPHELD" ? "pill-success" : "pill-warn"}`}>{vote.vote_result}</span>
-                  </div>
-                ))
-              ) : (
-                <p className="muted">No votes confirmed for this case yet.</p>
-              )}
-            </div>
-
-            {myVote ? (
-              <p className="muted" style={{ margin: 0 }}>You already voted on this case. Waiting for the rest of the panel.</p>
-            ) : isFinalized ? (
-              <p className="muted" style={{ margin: 0 }}>This case is closed.</p>
+            {dispute.my_vote !== null ? (
+              <p className="muted" style={{ margin: 0 }}>You voted {dispute.my_vote ? "for the hunter" : "for the company"}.</p>
             ) : null}
 
             <div className="vote-actions">
-              <button
-                disabled={votingDisabled}
-                onClick={() => void castVote(dispute, 0)}
-              >
-                {pendingVoteId === dispute.id ? "Submitting vote..." : `Favor hunter (${disputeResultLabels[0]})`}
-              </button>
-              <button
-                className="secondary"
-                disabled={votingDisabled}
-                onClick={() => void castVote(dispute, 1)}
-              >
-                {pendingVoteId === dispute.id ? "Submitting vote..." : `Favor company (${disputeResultLabels[1]})`}
-              </button>
+              {canVote ? (
+                <>
+                  <button type="button" disabled={pending !== null} onClick={async () => {
+                    const ok = await run(`up-${dispute.dispute_id}`, "Registering vote…", () => api<{ intent: Intent }>(`/disputes/${dispute.dispute_id}/vote`, { method: "POST", body: JSON.stringify({ upheld: true }) }), "Vote registered.");
+                    if (ok) reload();
+                  }}>{pending === `up-${dispute.dispute_id}` ? "Voting…" : "Side with the hunter"}</button>
+                  <button className="secondary" type="button" disabled={pending !== null} onClick={async () => {
+                    const ok = await run(`down-${dispute.dispute_id}`, "Registering vote…", () => api<{ intent: Intent }>(`/disputes/${dispute.dispute_id}/vote`, { method: "POST", body: JSON.stringify({ upheld: false }) }), "Vote registered.");
+                    if (ok) reload();
+                  }}>{pending === `down-${dispute.dispute_id}` ? "Voting…" : "Side with the company"}</button>
+                </>
+              ) : null}
+              {canResolve ? (
+                <button type="button" disabled={pending !== null} onClick={async () => {
+                  const ok = await run(`resolve-${dispute.dispute_id}`, "Resolving dispute…", () => api<{ intent: Intent }>(`/disputes/${dispute.dispute_id}/resolve`, { method: "POST" }), "Dispute resolved.");
+                  if (ok) reload();
+                }}>{pending === `resolve-${dispute.dispute_id}` ? "Resolving…" : "Resolve dispute"}</button>
+              ) : null}
+              {canClaim ? (
+                <button type="button" disabled={pending !== null} onClick={async () => {
+                  const ok = await run(`claim-${dispute.dispute_id}`, "Claiming fee…", () => api<{ intent: Intent }>(`/disputes/${dispute.dispute_id}/claim`, { method: "POST" }), "Fee added to your withdrawable balance.");
+                  if (ok) reload();
+                }}>{pending === `claim-${dispute.dispute_id}` ? "Claiming…" : "Claim your share of the fee"}</button>
+              ) : null}
             </div>
           </article>
-          );
-        })
-      )}
+        );
+      })}
     </section>
   );
 }

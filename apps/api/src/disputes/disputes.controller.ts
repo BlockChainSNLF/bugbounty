@@ -11,36 +11,32 @@ export class DisputesController {
   ) {}
 
   @Get()
-  async list(@Headers("authorization") authorization: string | undefined) {
-    const session = await this.authService.requireRole(authorization, ["arbitrator", "admin"]);
+  async list(@Headers("authorization") authorization?: string) {
+    const session = await this.authService.requireSession(authorization);
     return this.disputesService.listFor(session);
   }
 
   @Get(":id")
-  async getOne(
-    @Headers("authorization") authorization: string | undefined,
-    @Param("id") id: string,
-  ) {
+  async getOne(@Headers("authorization") authorization: string | undefined, @Param("id") id: string) {
     const session = await this.authService.requireSession(authorization);
-    return this.disputesService.getForViewer(id, session);
+    return this.disputesService.getForViewer(session, id);
   }
 
-  @Post(":id/vote-intent")
-  async voteIntent(
-    @Headers("authorization") authorization: string | undefined,
-    @Param("id") id: string,
-    @Body() body: { voteResult: number },
-  ) {
-    const session = await this.authService.requireRole(authorization, ["arbitrator", "admin"]);
-    return this.disputesService.buildVoteIntent(id, session.address, body.voteResult);
+  @Post(":id/vote")
+  async vote(@Headers("authorization") authorization: string | undefined, @Param("id") id: string, @Body() body: { upheld?: unknown }) {
+    const session = await this.authService.requireSession(authorization);
+    return this.disputesService.voteIntent(session, id, body?.upheld);
   }
 
-  @Post(":id/finalize-intent")
-  async finalizeIntent(
-    @Headers("authorization") authorization: string | undefined,
-    @Param("id") id: string,
-  ) {
-    const session = await this.authService.requireRole(authorization, ["arbitrator", "admin"]);
-    return this.disputesService.buildFinalizeIntent(id, session.address);
+  @Post(":id/resolve")
+  async resolve(@Headers("authorization") authorization: string | undefined, @Param("id") id: string) {
+    const session = await this.authService.requireSession(authorization);
+    return this.disputesService.resolveIntent(session, id);
+  }
+
+  @Post(":id/claim")
+  async claim(@Headers("authorization") authorization: string | undefined, @Param("id") id: string) {
+    const session = await this.authService.requireSession(authorization);
+    return this.disputesService.claimIntent(session, id);
   }
 }

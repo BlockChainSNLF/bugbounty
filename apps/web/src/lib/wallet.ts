@@ -1,5 +1,4 @@
 import {
-  deployContract,
   getAccount,
   signMessage as wagmiSignMessage,
   waitForTransactionReceipt as wagmiWaitForTransactionReceipt,
@@ -99,22 +98,6 @@ export async function writeContractAction(parameters: {
   });
 }
 
-export async function deployContractAction(parameters: {
-  abi: Abi;
-  bytecode: `0x${string}`;
-  args: readonly unknown[];
-  account: `0x${string}`;
-  value?: bigint;
-}) {
-  return deployContract(wagmiConfig, {
-    abi: parameters.abi,
-    bytecode: parameters.bytecode,
-    args: parameters.args,
-    account: parameters.account,
-    value: parameters.value,
-    chainId: sepolia.id,
-  });
-}
 
 export async function waitForTransactionReceipt(hash: `0x${string}`) {
   return wagmiWaitForTransactionReceipt(wagmiConfig, { hash, chainId: sepolia.id });

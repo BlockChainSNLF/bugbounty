@@ -11,50 +11,32 @@ export class AdminController {
   ) {}
 
   @Get("overview")
-  async overview(@Headers("authorization") authorization: string | undefined) {
+  async overview(@Headers("authorization") authorization?: string) {
     await this.authService.requireRole(authorization, ["admin"]);
     return this.adminService.overview();
   }
 
   @Post("companies/:address/approve")
-  async approveCompany(
-    @Headers("authorization") authorization: string | undefined,
-    @Param("address") address: string,
-  ) {
+  async approveCompany(@Headers("authorization") authorization: string | undefined, @Param("address") address: string) {
     await this.authService.requireRole(authorization, ["admin"]);
-    return this.adminService.approveCompany(address);
+    return this.adminService.approveCompanyIntent(address);
   }
 
   @Delete("companies/:address")
-  async removeCompany(
-    @Headers("authorization") authorization: string | undefined,
-    @Param("address") address: string,
-  ) {
+  async revokeCompany(@Headers("authorization") authorization: string | undefined, @Param("address") address: string) {
     await this.authService.requireRole(authorization, ["admin"]);
-    return this.adminService.removeCompany(address);
+    return this.adminService.revokeCompanyIntent(address);
   }
 
   @Post("arbitrators")
-  async registerArbitrator(
-    @Headers("authorization") authorization: string | undefined,
-    @Body() body: { address: string },
-  ) {
+  async addArbitrator(@Headers("authorization") authorization: string | undefined, @Body() body: { address?: string }) {
     await this.authService.requireRole(authorization, ["admin"]);
-    return this.adminService.registerArbitrator(body.address);
+    return this.adminService.addArbitratorIntent(body?.address);
   }
 
   @Delete("arbitrators/:address")
-  async removeArbitrator(
-    @Headers("authorization") authorization: string | undefined,
-    @Param("address") address: string,
-  ) {
+  async removeArbitrator(@Headers("authorization") authorization: string | undefined, @Param("address") address: string) {
     await this.authService.requireRole(authorization, ["admin"]);
-    return this.adminService.removeArbitrator(address);
-  }
-
-  @Post("sync")
-  async sync(@Headers("authorization") authorization: string | undefined) {
-    await this.authService.requireRole(authorization, ["admin"]);
-    return this.adminService.sync();
+    return this.adminService.removeArbitratorIntent(address);
   }
 }

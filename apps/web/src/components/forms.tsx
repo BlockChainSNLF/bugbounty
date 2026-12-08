@@ -1,39 +1,69 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { formatEther, parseEther } from "viem";
-
-import {
-  MAX_ATTACHMENTS_PER_REPORT,
-  MAX_ATTACHMENT_BYTES,
-  isAllowedAttachmentMime,
-} from "@bugbounty/shared/attachments";
-
 import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { parseEther } from "viem";
+
+import { MAX_ATTACHMENTS_PER_REPORT, MAX_ATTACHMENT_BYTES, isAllowedAttachmentMime } from "@bugbounty/shared/attachments";
 
 import { api } from "../lib/api";
-import { bountyAbi, bountyBytecode } from "../lib/bounty-contract";
-import { ensureWalletSession, getPreferredWallet } from "../lib/session";
-import { deployContractAction, waitForTransactionReceipt, walletErrorMessage, writeContractAction } from "../lib/wallet";
 import { explorerTxUrl, shortHash } from "../lib/explorer";
+import type { Intent } from "../lib/intents";
+import { ensureWalletSession, getPreferredWallet } from "../lib/session";
 import { AddressDisplay } from "./address-display";
-import { useToast } from "./toast";
-
-const SEVERITY_LABEL: Record<string, { label: string; cls: string }> = {
-  PENDING: { label: "Pending", cls: "pill-warn" },
-  OFFCHAIN_STORED: { label: "Unconfirmed", cls: "pill-warn" },
-  ACCEPTED: { label: "Accepted", cls: "pill-success" },
-  RESOLVED: { label: "Resolved", cls: "pill-info" },
-  REJECTED: { label: "Rejected", cls: "pill-warn" },
-  DISPUTED: { label: "In dispute", cls: "pill-info" },
-};
-
-function StatusPill({ status }: { status: string }) {
-  const info = SEVERITY_LABEL[status] ?? { label: status, cls: "pill-info" };
-  return <span className={`pill ${info.cls}`}>{info.label}</span>;
-}
+import { CreditsPanel, StatusPill, eth, formatDate, useIntentRunner } from "./ui";
 
 const ATTACHMENT_ACCEPT = ".pdf,.png,.jpg,.jpeg,.gif,.webp,.txt";
+
+type Bounty = {
+  bounty_id: string;
+  company: string;
+  company_alias: string | null;
+  title: string;
+  description: string;
+  out_of_scope: string;
+  reward: string;
+  dispute_fee: string;
+  stake: string;
+  escrow: string;
+  reserved: string;
+  free_escrow: string;
+  accepting_reports: boolean;
+  report_count: number;
+  created_tx: string;
+};
+
+type CompanyReport = {
+  report_id: string;
+  bounty_id: string;
+  hunter: string;
+  hunter_alias: string | null;
+  commitment: string;
+  status: string;
+  rounds: number;
+  dispute_deadline: string | null;
+  tx_hash: string;
+  title: string;
+};
+
+type CompanyBounty = Bounty & { reports: CompanyReport[] };
+
+type HunterReport = {
+  commitment: string;
+  bounty_id: string;
+  bounty_title: string;
+  company: string;
+  company_alias: string | null;
+  title: string;
+  status: string;
+  rounds: number | null;
+  dispute_deadline: string | null;
+  tx_hash: string | null;
+  dispute_fee: string;
+  stake: string;
+};
+
+type Config = { managerParams: { dispute_fee: string } | null; registryParams: { stake_bps: number; dispute_window: number } | null };
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -63,67 +93,55 @@ function validateFiles(files: File[]): string | null {
   return null;
 }
 
-type BountyOption = {
-  address: string;
-  title: string;
-  description: string;
-  out_of_scope?: string | null;
-  reward_wei: string;
-  company_address: string;
-  company_alias?: string | null;
-};
+function parseEthInput(value: string) {
+  try {
+    const wei = parseEther(value.trim());
+    return wei > 0n ? wei : null;
+  } catch {
+    return null;
+  }
+}
 
-export function RegisterBountyForm({ onCreated }: { onCreated(): Promise<unknown> }) {
-  const [payload, setPayload] = useState({ title: "", description: "", outOfScope: "", rewardEth: "1.0" });
+function useConfig() {
+  const [config, setConfig] = useState<Config | null>(null);
+  useEffect(() => {
+    void api<Config>("/config").then(setConfig).catch(() => setConfig(null));
+  }, []);
+  return config;
+}
+
+export function RegisterBountyForm({ onCreated }: { onCreated(): void }) {
+  const [payload, setPayload] = useState({ title: "", description: "", outOfScope: "", rewardEth: "" });
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const toast = useToast();
+  const { run, pending } = useIntentRunner();
+  const config = useConfig();
+  const fee = config?.managerParams?.dispute_fee ?? null;
+  const reward = parseEthInput(payload.rewardEth);
 
   return (
     <form onSubmit={async (event) => {
       event.preventDefault();
-      try {
-        setSubmitting(true);
-        setError(null);
-
-        const session = await ensureWalletSession(["company", "admin"]);
-        const companyAddress = session.address;
-        const deploySpec = await api<{ disputeAddress: `0x${string}`; chainId: number }>("/bounties/deploy-spec");
-        const rewardWei = parseEther(payload.rewardEth);
-        const deployHash = await deployContractAction({
-          abi: bountyAbi,
-          bytecode: bountyBytecode,
-          args: [deploySpec.disputeAddress],
-          account: companyAddress as `0x${string}`,
-          value: rewardWei,
-        });
-        toast.showTx("Deploying bounty…", deployHash);
-        const receipt = await waitForTransactionReceipt(deployHash);
-        if (!receipt.contractAddress) {
-          throw new Error("Could not get the deployed bounty address");
-        }
-
-        await api<{ address: string }>("/bounties", {
+      setError(null);
+      if (!reward) {
+        setError("Enter a reward greater than zero.");
+        return;
+      }
+      const ok = await run("create", "Publishing bounty…", async () => {
+        await ensureWalletSession(["company"]);
+        return api<{ intent: Intent }>("/bounties/drafts", {
           method: "POST",
-          body: JSON.stringify({
-            address: receipt.contractAddress,
-            title: payload.title,
-            description: payload.description,
-            outOfScope: payload.outOfScope,
-            rewardWei: rewardWei.toString(),
-            chainId: deploySpec.chainId,
-          }),
+          body: JSON.stringify({ title: payload.title, description: payload.description, outOfScope: payload.outOfScope, rewardWei: reward.toString() }),
         });
-        toast.showSuccess("Bounty created and reward locked in escrow.");
-        setPayload({ title: "", description: "", outOfScope: "", rewardEth: "1.0" });
-        await onCreated();
-      } catch (caught) {
-        setError(walletErrorMessage(caught, "Could not create the bounty"));
-      } finally {
-        setSubmitting(false);
+      }, "Bounty published.");
+      if (ok) {
+        setPayload({ title: "", description: "", outOfScope: "", rewardEth: "" });
+        onCreated();
       }
     }}>
-      <p className="eyebrow" style={{ margin: "0 0 18px" }}>New bounty</p>
+      <div className="form-header">
+        <span className="surface-kicker">New bounty</span>
+        <h3>Publish a bounty</h3>
+      </div>
       <label>
         <span>Bounty name</span>
         <input value={payload.title} onChange={(event) => setPayload({ ...payload, title: event.target.value })} placeholder="Customer portal" />
@@ -137,205 +155,149 @@ export function RegisterBountyForm({ onCreated }: { onCreated(): Promise<unknown
         <textarea value={payload.outOfScope} onChange={(event) => setPayload({ ...payload, outOfScope: event.target.value })} placeholder="Phishing, DoS, scanner findings without PoC, staging environments…" />
       </label>
       <label>
-        <span>Reward in ETH <span className="muted" style={{ fontWeight: 400 }}>(locked in escrow)</span></span>
-        <input value={payload.rewardEth} onChange={(event) => setPayload({ ...payload, rewardEth: event.target.value })} placeholder="1.0" />
+        <span>Reward per valid report, in ETH</span>
+        <input inputMode="decimal" value={payload.rewardEth} onChange={(event) => setPayload({ ...payload, rewardEth: event.target.value })} placeholder="0.5" />
       </label>
-      <button disabled={submitting} type="submit">{submitting ? "Deploying…" : "Publish bounty"}</button>
+      {reward && fee ? (
+        <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+          You lock {eth(reward + BigInt(fee))}: the reward plus the {eth(fee)} dispute fee that covers one report. Add more escrow later to pay more reports.
+        </p>
+      ) : null}
+      <button disabled={pending !== null} type="submit">{pending ? "Publishing…" : "Publish bounty"}</button>
       {error ? <p className="danger">{error}</p> : null}
     </form>
   );
 }
 
-type CompanyReport = {
-  id: string;
-  author_address: string;
-  author_alias: string | null;
-  title: string;
-  status: string;
-  created_at: string;
-  tx_hash: string | null;
-  dispute_id: string | null;
-  dispute_status: string | null;
-  dispute_result: string | null;
-};
+function RejectControl({ report, onDone }: { report: CompanyReport; onDone(): void }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const { run, pending } = useIntentRunner();
+  if (!open) {
+    return <button className="secondary" type="button" onClick={() => setOpen(true)}>Reject</button>;
+  }
+  return (
+    <div className="grid" style={{ gap: 8, width: "100%" }}>
+      <textarea value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Why the report is rejected. The hunter and, if disputed, the arbitrators will read this." style={{ minHeight: 72 }} />
+      <div className="row-actions">
+        <button type="button" disabled={pending !== null || !reason.trim()} onClick={async () => {
+          const ok = await run("reject", "Rejecting report…", () => api<{ intent: Intent }>(`/reports/${report.commitment}/reject`, {
+            method: "POST",
+            body: JSON.stringify({ reason }),
+          }), "Report rejected.");
+          if (ok) { setOpen(false); onDone(); }
+        }}>{pending ? "Rejecting…" : "Confirm rejection"}</button>
+        <button className="secondary" type="button" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>
+  );
+}
 
-type CompanyBounty = {
-  address: string;
-  title: string;
-  description: string;
-  reward_wei: string;
-  created_at: string;
-  reports: CompanyReport[];
-};
+function EscrowControls({ bounty, onDone }: { bounty: Bounty; onDone(): void }) {
+  const [amount, setAmount] = useState("");
+  const { run, pending } = useIntentRunner();
+  const wei = parseEthInput(amount);
+  return (
+    <div className="stack-row" style={{ alignItems: "center", marginTop: 16, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
+      <p className="muted" style={{ margin: 0, fontSize: 13, maxWidth: "48ch" }}>
+        {eth(bounty.free_escrow)} free · {eth(bounty.reserved)} reserved for open reports. Each report reserves {eth(BigInt(bounty.reward) + BigInt(bounty.dispute_fee))}.
+      </p>
+      <div className="row-actions">
+        <input inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="ETH" style={{ width: 110 }} />
+        <button type="button" disabled={!wei || pending !== null} onClick={async () => {
+          const ok = await run("fund", "Adding escrow…", () => api<{ intent: Intent }>(`/bounties/${bounty.bounty_id}/fund`, {
+            method: "POST",
+            body: JSON.stringify({ amountWei: wei!.toString() }),
+          }), "Escrow added.");
+          if (ok) { setAmount(""); onDone(); }
+        }}>Add</button>
+        <button className="secondary" type="button" disabled={!wei || pending !== null || BigInt(bounty.free_escrow) === 0n} onClick={async () => {
+          const ok = await run("withdraw", "Withdrawing escrow…", () => api<{ intent: Intent }>(`/bounties/${bounty.bounty_id}/withdraw`, {
+            method: "POST",
+            body: JSON.stringify({ amountWei: wei!.toString() }),
+          }), "Escrow moved to your withdrawable balance.");
+          if (ok) { setAmount(""); onDone(); }
+        }}>Take out</button>
+      </div>
+    </div>
+  );
+}
 
 export function CompanyBountiesPanel({ refreshKey }: { refreshKey: number }) {
   const [bounties, setBounties] = useState<CompanyBounty[]>([]);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
-  const toast = useToast();
-
-  async function loadBounties() {
-    await ensureWalletSession(["company", "admin"]);
-    const response = await api<CompanyBounty[]>("/bounties/mine");
-    setBounties(response);
-    setError(null);
-    return response;
-  }
+  const [loading, setLoading] = useState(true);
+  const [tick, setTick] = useState(0);
+  const { run, pending } = useIntentRunner();
+  const reload = () => setTick((value) => value + 1);
 
   useEffect(() => {
     let mounted = true;
-    void loadBounties()
-      .then((response) => { if (mounted) { setBounties(response); setLoading(false); } })
-      .catch((caught) => { if (mounted) { setError(caught instanceof Error ? caught.message : "Could not load your bounties"); setLoading(false); } });
+    api<CompanyBounty[]>("/bounties/mine")
+      .then((rows) => { if (mounted) { setBounties(rows); setError(null); } })
+      .catch((caught) => { if (mounted) setError(caught instanceof Error ? caught.message : "Could not load your bounties"); })
+      .finally(() => { if (mounted) setLoading(false); });
     return () => { mounted = false; };
-  }, [refreshKey]);
+  }, [refreshKey, tick]);
 
-  async function resolveReport(reportId: string, action: "accept" | "reject", bountyAddress: `0x${string}`) {
-    try {
-      setPendingAction(`${reportId}:${action}`);
-      const session = await ensureWalletSession(["company", "admin"]);
-      const intent = await api<{ nextAction: { contract: `0x${string}`; method: string; args: [bigint | number | string] } }>(`/reports/${reportId}/${action}`, { method: "POST" });
-      const hash = await writeContractAction({
-        address: intent.nextAction.contract,
-        abi: bountyAbi,
-        functionName: intent.nextAction.method,
-        args: intent.nextAction.args,
-        account: session.address as `0x${string}`,
-      });
-      toast.showTx(action === "accept" ? "Accepting report…" : "Rejecting report…", hash);
-      await waitForTransactionReceipt(hash);
-      await api(`/bounties/${bountyAddress}/sync`, { method: "POST" });
-      toast.showSuccess(action === "accept" ? "Report accepted and reward released." : "Report rejected.");
-      await loadBounties();
-    } catch (caught) {
-      setError(walletErrorMessage(caught, "Could not resolve the report"));
-    } finally {
-      setPendingAction(null);
-    }
-  }
-
-  async function cancelBounty(bountyAddress: `0x${string}`) {
-    try {
-      setPendingAction(`${bountyAddress}:cancel`);
-      const session = await ensureWalletSession(["company", "admin"]);
-      const hash = await writeContractAction({
-        address: bountyAddress,
-        abi: bountyAbi,
-        functionName: "cancelBounty",
-        args: [],
-        account: session.address as `0x${string}`,
-      });
-      toast.showTx("Cancelling bounty…", hash);
-      await waitForTransactionReceipt(hash);
-      await api(`/bounties/${bountyAddress}/sync`, { method: "POST" });
-      toast.showSuccess("Bounty cancelled. The locked reward was returned to your wallet.");
-      await loadBounties();
-    } catch (caught) {
-      setError(walletErrorMessage(caught, "Could not cancel the bounty"));
-    } finally {
-      setPendingAction(null);
-    }
-  }
-
-  if (loading) {
-    return <div className="empty">Loading your bounties…</div>;
-  }
-  if (error) {
-    return <div className="panel"><p className="danger">{error}</p></div>;
-  }
-  if (!bounties.length) {
-    return (
-      <div className="empty">
-        <h3>No bounties yet</h3>
-        <p>Once you deploy a bounty, it will appear here with its reports and status.</p>
-      </div>
-    );
-  }
+  if (loading) return <div className="empty">Loading your bounties…</div>;
 
   return (
     <div className="grid">
+      <CreditsPanel refreshKey={tick} />
+      {error ? <p className="danger">{error}</p> : null}
+      {!bounties.length && !error ? (
+        <div className="empty"><h3>No bounties yet</h3><p>Publish one in the <strong>Create bounty</strong> tab.</p></div>
+      ) : null}
       {bounties.map((bounty) => {
-        const activeReports = bounty.reports.filter((report) => !["ACCEPTED", "RESOLVED"].includes(report.status));
-        const resolvedReports = bounty.reports.filter((report) => ["ACCEPTED", "RESOLVED"].includes(report.status));
-        const hasBlockingReports = bounty.reports.some((report) => ["PENDING", "DISPUTED", "OFFCHAIN_STORED"].includes(report.status));
-        const hasAcceptedReport = bounty.reports.some((report) => report.status === "ACCEPTED");
-        const canCancel = !hasBlockingReports && !hasAcceptedReport;
+        const open = bounty.reports.filter((report) => ["PENDING", "REJECTED", "DISPUTED"].includes(report.status));
+        const closed = bounty.reports.filter((report) => !["PENDING", "REJECTED", "DISPUTED"].includes(report.status));
         return (
-          <article className="program-card" key={bounty.address}>
+          <article className="program-card" key={bounty.bounty_id}>
             <div className="stack-row">
               <div>
                 <h3>{bounty.title}</h3>
                 <p className="muted" style={{ margin: "6px 0 0", maxWidth: "60ch" }}>{bounty.description}</p>
               </div>
               <div style={{ textAlign: "right" }}>
-                <div style={{ font: "400 24px/1.1 var(--font-display)", color: "var(--ink)", whiteSpace: "nowrap" }}>{formatEther(BigInt(bounty.reward_wei))} ETH</div>
-                <div className="muted" style={{ fontSize: 13 }}>reward</div>
+                <div style={{ font: "400 24px/1.1 var(--font-display)", color: "var(--ink)", whiteSpace: "nowrap" }}>{eth(bounty.reward)}</div>
+                <div className="muted" style={{ fontSize: 13 }}>per valid report</div>
               </div>
             </div>
 
             <div className="dispute-meta" style={{ marginTop: 16, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
-              <div><strong>Contract</strong><AddressDisplay address={bounty.address} /></div>
-              <div><strong>Active</strong><p className="muted" style={{ margin: 0 }}>{activeReports.length} reports</p></div>
-              <div><strong>Resolved</strong><p className="muted" style={{ margin: 0 }}>{resolvedReports.length} reports</p></div>
+              <div><strong>Escrow</strong><p className="muted" style={{ margin: 0 }}>{eth(bounty.escrow)}</p></div>
+              <div><strong>Open reports</strong><p className="muted" style={{ margin: 0 }}>{open.length}</p></div>
+              <div><strong>Closed reports</strong><p className="muted" style={{ margin: 0 }}>{closed.length}</p></div>
             </div>
 
             <div className="grid" style={{ marginTop: 16, gap: 10 }}>
-              <strong style={{ font: "600 13px var(--font-body)", color: "var(--muted)" }}>Active reports</strong>
-              {activeReports.length ? activeReports.map((report) => (
-                <div className="list-row" key={report.id}>
+              <strong style={{ font: "600 13px var(--font-body)", color: "var(--muted)" }}>Reports</strong>
+              {bounty.reports.length ? bounty.reports.map((report) => (
+                <div className="list-row" key={report.report_id}>
                   <div>
-                    <Link href={`/reports/${report.id}`} style={{ color: "var(--ink)", textDecoration: "none", fontWeight: 600 }}>{report.title}</Link>
+                    <Link href={`/reports/${report.commitment}`} style={{ color: "var(--ink)", fontWeight: 600 }}>{report.title}</Link>
                     <span style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: 6, marginTop: 4 }}>
-                      hunter <AddressDisplay address={report.author_address} alias={report.author_alias} link={false} />
+                      hunter <AddressDisplay address={report.hunter} alias={report.hunter_alias} link={false} />
+                      {report.status === "REJECTED" && report.dispute_deadline ? ` · can dispute until ${formatDate(report.dispute_deadline)}` : ""}
                     </span>
                   </div>
                   <div className="row-actions">
                     <StatusPill status={report.status} />
-                    {report.tx_hash ? <a className="tx-link" href={explorerTxUrl(report.tx_hash)} target="_blank" rel="noopener noreferrer">{shortHash(report.tx_hash)} ↗</a> : null}
-                    {report.status === "PENDING" ? (
-                      <>
-                        <button disabled={pendingAction === `${report.id}:accept`} onClick={() => void resolveReport(report.id, "accept", bounty.address as `0x${string}`)} type="button">
-                          {pendingAction === `${report.id}:accept` ? "Accepting…" : "Accept"}
-                        </button>
-                        <button className="secondary" disabled={pendingAction === `${report.id}:reject`} onClick={() => void resolveReport(report.id, "reject", bounty.address as `0x${string}`)} type="button">
-                          {pendingAction === `${report.id}:reject` ? "Rejecting…" : "Reject"}
-                        </button>
-                      </>
+                    <a className="tx-link" href={explorerTxUrl(report.tx_hash)} target="_blank" rel="noopener noreferrer">{shortHash(report.tx_hash)} ↗</a>
+                    {report.status === "PENDING" || report.status === "REJECTED" ? (
+                      <button type="button" disabled={pending !== null} onClick={async () => {
+                        const ok = await run(`accept-${report.report_id}`, "Accepting report…", () => api<{ intent: Intent }>(`/reports/${report.commitment}/accept`, { method: "POST" }), "Report accepted. The hunter can withdraw the reward.");
+                        if (ok) reload();
+                      }}>{pending === `accept-${report.report_id}` ? "Accepting…" : "Accept"}</button>
                     ) : null}
+                    {report.status === "PENDING" ? <RejectControl report={report} onDone={reload} /> : null}
                   </div>
                 </div>
-              )) : <p className="muted">No active reports.</p>}
+              )) : <p className="muted" style={{ margin: 0 }}>No reports yet.</p>}
             </div>
 
-            {resolvedReports.length ? (
-              <div className="grid" style={{ marginTop: 16, gap: 10 }}>
-                <strong style={{ font: "600 13px var(--font-body)", color: "var(--muted)" }}>Resolved</strong>
-                {resolvedReports.map((report) => (
-                  <div className="list-row" key={report.id}>
-                    <div>
-                      <Link href={`/reports/${report.id}`} style={{ color: "var(--ink)", textDecoration: "none", fontWeight: 600 }}>{report.title}</Link>
-                      <span style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: 6, marginTop: 4 }}>
-                        hunter <AddressDisplay address={report.author_address} alias={report.author_alias} link={false} />
-                        {report.dispute_id ? ` · dispute ${report.dispute_result ?? report.dispute_status ?? "open"}` : ""}
-                      </span>
-                    </div>
-                    <div className="row-actions">
-                      <StatusPill status={report.status} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-
-            {canCancel ? (
-              <div className="stack-row" style={{ alignItems: "center", marginTop: 16, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
-                <p className="muted" style={{ margin: 0, fontSize: 12, maxWidth: "48ch" }}>Cancel to close this bounty and return the locked reward to your wallet.</p>
-                <button className="secondary" style={{ width: "auto", padding: "8px 14px" }} disabled={pendingAction === `${bounty.address}:cancel`} onClick={() => void cancelBounty(bounty.address as `0x${string}`)} type="button">
-                  {pendingAction === `${bounty.address}:cancel` ? "Cancelling…" : "Cancel bounty"}
-                </button>
-              </div>
-            ) : null}
+            <EscrowControls bounty={bounty} onDone={reload} />
           </article>
         );
       })}
@@ -343,25 +305,22 @@ export function CompanyBountiesPanel({ refreshKey }: { refreshKey: number }) {
   );
 }
 
-export function ProgramsList({ onReport }: { onReport(address: string): void }) {
-  const [bounties, setBounties] = useState<BountyOption[]>([]);
+export function ProgramsList({ onReport }: { onReport(bountyId: string): void }) {
+  const [bounties, setBounties] = useState<Bounty[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
-    void api<BountyOption[]>("/bounties")
-      .then((response) => { if (mounted) { setBounties(response); setLoading(false); } })
-      .catch((caught) => { if (mounted) { setError(caught instanceof Error ? caught.message : "Could not load bounties"); setLoading(false); } });
+    api<Bounty[]>("/bounties")
+      .then((rows) => { if (mounted) setBounties(rows); })
+      .catch((caught) => { if (mounted) setError(caught instanceof Error ? caught.message : "Could not load bounties"); })
+      .finally(() => { if (mounted) setLoading(false); });
     return () => { mounted = false; };
   }, []);
 
-  if (loading) {
-    return <div className="empty">Loading open bounties…</div>;
-  }
-  if (error) {
-    return <div className="panel"><p className="danger">{error}</p></div>;
-  }
+  if (loading) return <div className="empty">Loading bounties…</div>;
+  if (error) return <p className="danger">{error}</p>;
   if (!bounties.length) {
     return <div className="empty"><h3>No open bounties</h3><p>When a company publishes a bounty, it will appear here.</p></div>;
   }
@@ -369,15 +328,15 @@ export function ProgramsList({ onReport }: { onReport(address: string): void }) 
   return (
     <div className="two-col">
       {bounties.map((bounty) => (
-        <article className="program-card" key={bounty.address}>
+        <article className="program-card" key={bounty.bounty_id}>
           <div className="stack-row">
             <div>
               <h3 style={{ marginBottom: 4 }}>{bounty.title}</h3>
-              <AddressDisplay address={bounty.company_address} alias={bounty.company_alias} />
+              <AddressDisplay address={bounty.company} alias={bounty.company_alias} />
             </div>
             <div style={{ textAlign: "right" }}>
-              <div style={{ font: "400 24px/1.1 var(--font-display)", color: "var(--ink)", whiteSpace: "nowrap" }}>{formatEther(BigInt(bounty.reward_wei))} ETH</div>
-              <div className="muted" style={{ fontSize: 13 }}>reward</div>
+              <div style={{ font: "400 24px/1.1 var(--font-display)", color: "var(--ink)", whiteSpace: "nowrap" }}>{eth(bounty.reward)}</div>
+              <div className="muted" style={{ fontSize: 13 }}>per valid report</div>
             </div>
           </div>
           <p className="muted" style={{ margin: "14px 0 0", font: "400 14px/1.6 var(--font-body)" }}>{bounty.description}</p>
@@ -388,8 +347,8 @@ export function ProgramsList({ onReport }: { onReport(address: string): void }) 
             </div>
           ) : null}
           <div className="stack-row" style={{ alignItems: "center", marginTop: 18, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
-            <AddressDisplay address={bounty.address} />
-            <button style={{ width: "auto", padding: "10px 16px" }} onClick={() => onReport(bounty.address)} type="button">Report finding</button>
+            <span className="muted" style={{ fontSize: 13 }}>Stake to report: {eth(bounty.stake)} · returned if accepted</span>
+            <button style={{ width: "auto", padding: "10px 16px" }} onClick={() => onReport(bounty.bounty_id)} type="button">Report finding</button>
           </div>
         </article>
       ))}
@@ -398,97 +357,54 @@ export function ProgramsList({ onReport }: { onReport(address: string): void }) 
 }
 
 export function CreateReportForm({ onSubmitted, initialBounty }: { onSubmitted(): void; initialBounty?: string | null }) {
-  const [payload, setPayload] = useState({ bountyAddress: initialBounty ?? "", title: "", description: "", poc: "" });
+  const [payload, setPayload] = useState({ bountyId: initialBounty ?? "", title: "", description: "", poc: "" });
   const [files, setFiles] = useState<File[]>([]);
-  const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [bounties, setBounties] = useState<BountyOption[]>([]);
+  const [bounties, setBounties] = useState<Bounty[]>([]);
   const [loadingBounties, setLoadingBounties] = useState(true);
   const [sessionAddress, setSessionAddress] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const toast = useToast();
+  const { run, pending } = useIntentRunner();
 
-  useEffect(() => {
-    setSessionAddress(getPreferredWallet());
-  }, []);
-
-  useEffect(() => {
-    if (initialBounty) {
-      setPayload((current) => ({ ...current, bountyAddress: initialBounty }));
-    }
-  }, [initialBounty]);
-
+  useEffect(() => { setSessionAddress(getPreferredWallet()); }, []);
+  useEffect(() => { if (initialBounty) setPayload((current) => ({ ...current, bountyId: initialBounty })); }, [initialBounty]);
   useEffect(() => {
     let mounted = true;
-    void api<BountyOption[]>("/bounties")
-      .then((response) => { if (mounted) { setBounties(response); setLoadingBounties(false); } })
-      .catch(() => { if (mounted) { setLoadingBounties(false); } });
+    api<Bounty[]>("/bounties")
+      .then((rows) => { if (mounted) setBounties(rows); })
+      .finally(() => { if (mounted) setLoadingBounties(false); });
     return () => { mounted = false; };
   }, []);
 
-  const selectedBounty = bounties.find((bounty) => bounty.address === payload.bountyAddress);
-  const isOwnBounty = Boolean(selectedBounty && sessionAddress && selectedBounty.company_address.toLowerCase() === sessionAddress);
+  const selected = bounties.find((bounty) => bounty.bounty_id === payload.bountyId);
+  const isOwnBounty = Boolean(selected && sessionAddress && selected.company === sessionAddress);
 
   return (
     <form onSubmit={async (event) => {
       event.preventDefault();
-      try {
-        setSubmitting(true);
-        setResult(null);
-        setError(null);
-        const session = await ensureWalletSession(["hunter", "admin"]);
-        setSessionAddress(session.address.toLowerCase());
-        if (selectedBounty && selectedBounty.company_address.toLowerCase() === session.address.toLowerCase()) {
-          throw new Error("You can't report on your own company's bounty.");
-        }
-        const filesError = validateFiles(files);
-        if (filesError) {
-          throw new Error(filesError);
-        }
-        const attachments = await Promise.all(
-          files.map(async (file) => ({
-            fileName: file.name,
-            mimeType: file.type || "application/octet-stream",
-            contentBase64: await readFileAsBase64(file),
-          })),
-        );
-        const response = await api<{ id: string; reportHash: string; nextAction: { method: string } }>("/reports", {
+      setError(null);
+      const filesError = validateFiles(files);
+      if (filesError) {
+        setError(filesError);
+        return;
+      }
+      const ok = await run("report", "Submitting report…", async () => {
+        await ensureWalletSession();
+        const attachments = await Promise.all(files.map(async (file) => ({
+          fileName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          contentBase64: await readFileAsBase64(file),
+        })));
+        return api<{ intent: Intent }>("/reports", {
           method: "POST",
-          body: JSON.stringify({
-            bountyAddress: payload.bountyAddress,
-            title: payload.title,
-            description: payload.description,
-            poc: payload.poc,
-            attachments,
-          }),
+          body: JSON.stringify({ bountyId: payload.bountyId, title: payload.title, description: payload.description, poc: payload.poc, attachments }),
         });
-        const hash = await writeContractAction({
-          address: payload.bountyAddress as `0x${string}`,
-          abi: bountyAbi,
-          functionName: response.nextAction.method,
-          args: [response.reportHash],
-          account: session.address as `0x${string}`,
-        });
-        toast.showTx("Registering report on-chain…", hash);
-        await waitForTransactionReceipt(hash);
-        try {
-          await api(`/bounties/${payload.bountyAddress}/sync`, { method: "POST" });
-        } catch (caught) {
-          throw new Error(`Report confirmed on-chain, but sync failed: ${caught instanceof Error ? caught.message : "unknown error"}`);
-        }
-        toast.showSuccess("Report submitted and confirmed on-chain.");
-        setPayload({ bountyAddress: "", title: "", description: "", poc: "" });
+      }, "Report submitted and confirmed on-chain.");
+      if (ok) {
+        setPayload({ bountyId: "", title: "", description: "", poc: "" });
         setFiles([]);
-        if (fileInputRef.current) {
-          fileInputRef.current.value = "";
-        }
+        if (fileInputRef.current) fileInputRef.current.value = "";
         onSubmitted();
-        setResult(`Report confirmed. Tracking code: ${shortHash(response.reportHash)}`);
-      } catch (caught) {
-        setError(walletErrorMessage(caught, "Could not submit the report"));
-      } finally {
-        setSubmitting(false);
       }
     }}>
       <div className="form-header">
@@ -497,18 +413,15 @@ export function CreateReportForm({ onSubmitted, initialBounty }: { onSubmitted()
       </div>
       <label>
         <span>Bounty</span>
-        <select value={payload.bountyAddress} onChange={(event) => setPayload({ ...payload, bountyAddress: event.target.value })}>
+        <select value={payload.bountyId} onChange={(event) => setPayload({ ...payload, bountyId: event.target.value })}>
           <option value="">{loadingBounties ? "Loading bounties…" : "Choose an open bounty"}</option>
           {bounties.map((bounty) => (
-            <option key={bounty.address} value={bounty.address}>
-              {bounty.title} · {formatEther(BigInt(bounty.reward_wei))} ETH{bounty.company_alias ? ` · ${bounty.company_alias}` : ""}
+            <option key={bounty.bounty_id} value={bounty.bounty_id}>
+              {bounty.title} · {eth(bounty.reward)}{bounty.company_alias ? ` · ${bounty.company_alias}` : ""}
             </option>
           ))}
         </select>
       </label>
-      {selectedBounty ? (
-        <div className="badge"><span>Contract</span><AddressDisplay address={selectedBounty.address} /></div>
-      ) : null}
       {isOwnBounty ? <p className="danger">This bounty belongs to your wallet. The contract blocks self-reporting.</p> : null}
       <label>
         <span>Title</span>
@@ -530,9 +443,9 @@ export function CreateReportForm({ onSubmitted, initialBounty }: { onSubmitted()
           multiple
           accept={ATTACHMENT_ACCEPT}
           onChange={(event) => {
-            const selected = Array.from(event.target.files ?? []);
-            setError(validateFiles(selected));
-            setFiles(selected);
+            const chosen = Array.from(event.target.files ?? []);
+            setError(validateFiles(chosen));
+            setFiles(chosen);
           }}
         />
       </label>
@@ -541,118 +454,95 @@ export function CreateReportForm({ onSubmitted, initialBounty }: { onSubmitted()
           {files.map((file) => (
             <div className="list-row" key={`${file.name}-${file.size}`}>
               <span style={{ overflowWrap: "anywhere" }}>{file.name}</span>
-              <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{(file.size / 1024).toFixed(0)} KB</span>
+              <span>{(file.size / 1024).toFixed(0)} KB</span>
             </div>
           ))}
         </div>
       ) : null}
-      <button disabled={submitting || isOwnBounty || !payload.bountyAddress} type="submit">{submitting ? "Submitting…" : "Submit and confirm on-chain"}</button>
-      <p className="muted" style={{ margin: 0, fontSize: 12 }}>Evidence is stored privately off-chain; its hash is registered on-chain as proof of authorship.</p>
-      {result ? <p style={{ color: "var(--success)" }}>{result}</p> : null}
+      {selected ? (
+        <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+          Submitting sends a stake of {eth(selected.stake)}. You get it back with the reward if the report is accepted, or if the arbitrators can't reach a decision.
+        </p>
+      ) : null}
+      <button disabled={pending !== null || isOwnBounty || !payload.bountyId} type="submit">{pending ? "Submitting…" : "Submit and confirm on-chain"}</button>
+      <p className="muted" style={{ margin: 0, fontSize: 13 }}>Evidence is stored privately off-chain; only its hash is registered on-chain as proof of authorship.</p>
       {error ? <p className="danger">{error}</p> : null}
     </form>
   );
 }
 
-type HunterReport = {
-  id: string;
-  bounty_address: string;
-  bounty_title: string;
-  company_address: string | null;
-  company_alias: string | null;
-  title: string;
-  status: string;
-  report_hash: string;
-  tx_hash: string | null;
-  created_at: string;
-  dispute_id: string | null;
-  dispute_status: string | null;
-  dispute_result: string | null;
-};
+function DisputeControl({ report, onDone }: { report: HunterReport; onDone(): void }) {
+  const [open, setOpen] = useState(false);
+  const [evidence, setEvidence] = useState("");
+  const { run, pending } = useIntentRunner();
+  if (!open) {
+    return <button type="button" onClick={() => setOpen(true)}>Dispute</button>;
+  }
+  return (
+    <div className="grid" style={{ gap: 8, width: "100%" }}>
+      <textarea value={evidence} onChange={(event) => setEvidence(event.target.value)} placeholder="Explain to the arbitrators why the rejection is wrong." style={{ minHeight: 72 }} />
+      <p className="muted" style={{ margin: 0, fontSize: 13 }}>Opening a dispute costs {eth(report.dispute_fee)}. If you win, the company pays it back.</p>
+      <div className="row-actions">
+        <button type="button" disabled={pending !== null || !evidence.trim()} onClick={async () => {
+          const ok = await run("dispute", "Opening dispute…", () => api<{ intent: Intent }>(`/reports/${report.commitment}/dispute`, {
+            method: "POST",
+            body: JSON.stringify({ evidence }),
+          }), "Dispute opened. The arbitrators can now vote.");
+          if (ok) { setOpen(false); onDone(); }
+        }}>{pending ? "Opening…" : "Open dispute"}</button>
+        <button className="secondary" type="button" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>
+  );
+}
 
 export function HunterReportsPanel({ refreshKey }: { refreshKey: number }) {
   const [reports, setReports] = useState<HunterReport[]>([]);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [pendingDispute, setPendingDispute] = useState<string | null>(null);
-  const [pendingResubmit, setPendingResubmit] = useState<string | null>(null);
-  const toast = useToast();
-
-  async function loadReports() {
-    await ensureWalletSession(["hunter", "admin"]);
-    const response = await api<HunterReport[]>("/reports/mine/list");
-    setReports(response);
-    setError(null);
-    return response;
-  }
+  const [loading, setLoading] = useState(true);
+  const [tick, setTick] = useState(0);
+  const { run, pending } = useIntentRunner();
+  const reload = () => setTick((value) => value + 1);
 
   useEffect(() => {
     let mounted = true;
-    void loadReports()
-      .then((response) => { if (mounted) { setReports(response); setLoading(false); } })
-      .catch((caught) => { if (mounted) { setError(caught instanceof Error ? caught.message : "Could not load your reports"); setLoading(false); } });
+    api<HunterReport[]>("/reports/mine")
+      .then((rows) => { if (mounted) { setReports(rows); setError(null); } })
+      .catch((caught) => { if (mounted) setError(caught instanceof Error ? caught.message : "Could not load your reports"); })
+      .finally(() => { if (mounted) setLoading(false); });
     return () => { mounted = false; };
-  }, [refreshKey]);
+  }, [refreshKey, tick]);
 
-  async function runIntent(reportId: string, bountyAddress: `0x${string}`, endpoint: string, label: string) {
-    const session = await ensureWalletSession(["hunter", "admin"]);
-    const intent = await api<{ nextAction: { contract: `0x${string}`; method: string; args: [bigint | number | string] } }>(`/reports/${reportId}/${endpoint}`, { method: "POST" });
-    const hash = await writeContractAction({
-      address: intent.nextAction.contract,
-      abi: bountyAbi,
-      functionName: intent.nextAction.method,
-      args: intent.nextAction.args,
-      account: session.address as `0x${string}`,
-    });
-    toast.showTx(label, hash);
-    await waitForTransactionReceipt(hash);
-    await api(`/bounties/${bountyAddress}/sync`, { method: "POST" });
-    await loadReports();
-  }
-
-  if (loading) {
-    return <div className="empty">Loading your reports…</div>;
-  }
+  if (loading) return <div className="empty">Loading your reports…</div>;
 
   return (
     <div className="grid">
+      <CreditsPanel refreshKey={tick} />
       {error ? <p className="danger">{error}</p> : null}
       {reports.length ? reports.map((report) => (
-        <div className="list-row" key={report.id}>
+        <div className="list-row" key={report.commitment}>
           <div>
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-              <strong>{report.title}</strong>
+              <Link href={`/reports/${report.commitment}`} style={{ color: "var(--ink)", fontWeight: 600 }}>{report.title}</Link>
               <StatusPill status={report.status} />
             </div>
             <span style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4, alignItems: "baseline" }}>
-              {report.bounty_title} · <AddressDisplay address={report.company_address ?? report.bounty_address} alias={report.company_alias} link={false} />
-              {report.dispute_id ? ` · dispute ${report.dispute_result ?? report.dispute_status ?? "open"}` : ""}
+              {report.bounty_title} · <AddressDisplay address={report.company} alias={report.company_alias} link={false} />
+              {report.status === "REJECTED" && report.dispute_deadline ? ` · dispute before ${formatDate(report.dispute_deadline)}` : ""}
             </span>
           </div>
           <div className="row-actions">
-            <Link className="tx-link" href={`/reports/${report.id}`}>View evidence</Link>
             {report.tx_hash ? <a className="tx-link" href={explorerTxUrl(report.tx_hash)} target="_blank" rel="noopener noreferrer">{shortHash(report.tx_hash)} ↗</a> : null}
-            {report.status === "OFFCHAIN_STORED" ? (
-              <button disabled={pendingResubmit === report.id} onClick={async () => {
-                try { setPendingResubmit(report.id); setError(null); await runIntent(report.id, report.bounty_address as `0x${string}`, "resubmit", "Confirming on-chain…"); }
-                catch (caught) { setError(walletErrorMessage(caught, "Could not confirm the report")); }
-                finally { setPendingResubmit(null); }
-              }} type="button">
-                {pendingResubmit === report.id ? "Confirming…" : "Confirm on-chain"}
-              </button>
+            {report.status === "UNCONFIRMED" ? (
+              <button type="button" disabled={pending !== null} onClick={async () => {
+                const ok = await run("submit", "Confirming on-chain…", () => api<{ intent: Intent }>(`/reports/${report.commitment}/submit`, { method: "POST" }), "Report confirmed on-chain.");
+                if (ok) reload();
+              }}>{pending ? "Confirming…" : "Confirm on-chain"}</button>
             ) : null}
-            {report.status === "REJECTED" ? (
-              <button disabled={pendingDispute === report.id} onClick={async () => {
-                try { setPendingDispute(report.id); setError(null); await runIntent(report.id, report.bounty_address as `0x${string}`, "dispute", "Opening dispute…"); }
-                catch (caught) { setError(walletErrorMessage(caught, "Could not open the dispute")); }
-                finally { setPendingDispute(null); }
-              }} type="button">
-                {pendingDispute === report.id ? "Opening…" : "Dispute"}
-              </button>
-            ) : null}
+            {report.status === "REJECTED" && (report.rounds ?? 0) < 2 ? <DisputeControl report={report} onDone={reload} /> : null}
           </div>
         </div>
-      )) : <div className="empty">No reports submitted yet. Choose a bounty in the <strong>Bounties</strong> tab to get started.</div>}
+      )) : <div className="empty">No reports yet. Choose a bounty in the <strong>Bounties</strong> tab to get started.</div>}
     </div>
   );
 }

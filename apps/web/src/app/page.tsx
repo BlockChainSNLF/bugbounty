@@ -16,7 +16,7 @@ const STEPS = [
   {
     num: "01",
     title: "Company funds the bounty",
-    body: "Create a bounty and lock the reward in a smart contract escrow. Funds only move according to the rules — no exceptions.",
+    body: "Create a bounty and lock the reward in escrow. Every valid report is paid while the escrow lasts, and funds only move by the contract rules.",
   },
   {
     num: "02",
@@ -25,8 +25,8 @@ const STEPS = [
   },
   {
     num: "03",
-    title: "Resolved automatically",
-    body: "If the company accepts, the contract pays out automatically. If rejected, the hunter can dispute and 3 arbitrators decide by majority.",
+    title: "Resolved by rules",
+    body: "If the company accepts, the hunter withdraws the reward. If it rejects, the hunter can dispute and the arbitrator panel decides by majority.",
   },
 ];
 
@@ -92,7 +92,7 @@ export default function HomePage() {
             </div>
             <div className="hero-divider" />
             <div>
-              <div className="stat-value">3/3</div>
+              <div className="stat-value">Majority</div>
               <div className="stat-label">on-chain arbitration</div>
             </div>
           </div>
