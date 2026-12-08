@@ -2,25 +2,25 @@
 
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#ffffff, #0d1416);
-  --ink: light-dark(#14161a, #e6ecec);
-  --muted: light-dark(#5b6470, #93a3a8);
-  --faint: light-dark(#8a929c, #6b7c82);
-  --rule: light-dark(#e2e5e9, #22302f);
-  --rule-strong: light-dark(#c9ced5, #34474a);
-  --surface: light-dark(#ffffff, #111b1d);
-  --surface2: light-dark(#f5f6f7, #162224);
-  --field: light-dark(#ffffff, #0f181a);
-  --accent: light-dark(#0b5d63, #5fb3ad);
-  --accent-ink: light-dark(#ffffff, #061a1b);
-  --accent-hover: light-dark(#084a4f, #78c4be);
-  --accent-soft: light-dark(#e6f0f0, #15302f);
-  --success: light-dark(#1d6f42, #6cc895);
-  --success-soft: light-dark(#e7f3ec, #12291d);
-  --warn: light-dark(#8a5a00, #e0b25a);
-  --warn-soft: light-dark(#fbf1dc, #2c2412);
-  --danger: light-dark(#b3261e, #f08a80);
-  --danger-soft: light-dark(#fbe9e7, #321816);
+  --bg: #ffffff;
+  --ink: #14161a;
+  --muted: #5b6470;
+  --faint: #8a929c;
+  --rule: #e2e5e9;
+  --rule-strong: #c9ced5;
+  --surface: #ffffff;
+  --surface2: #f5f6f7;
+  --field: #ffffff;
+  --accent: #0b5d63;
+  --accent-ink: #ffffff;
+  --accent-hover: #084a4f;
+  --accent-soft: #e6f0f0;
+  --success: #1d6f42;
+  --success-soft: #e7f3ec;
+  --warn: #8a5a00;
+  --warn-soft: #fbf1dc;
+  --danger: #b3261e;
+  --danger-soft: #fbe9e7;
   --info: var(--accent);
   --border: var(--rule);
   --border-strong: var(--rule-strong);
@@ -29,6 +29,30 @@
   --font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
   --radius: 8px;
   --shadow: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1416;
+    --ink: #e6ecec;
+    --muted: #93a3a8;
+    --faint: #6b7c82;
+    --rule: #22302f;
+    --rule-strong: #34474a;
+    --surface: #111b1d;
+    --surface2: #162224;
+    --field: #0f181a;
+    --accent: #5fb3ad;
+    --accent-ink: #061a1b;
+    --accent-hover: #78c4be;
+    --accent-soft: #15302f;
+    --success: #6cc895;
+    --success-soft: #12291d;
+    --warn: #e0b25a;
+    --warn-soft: #2c2412;
+    --danger: #f08a80;
+    --danger-soft: #321816;
+  }
 }
 
 * {
