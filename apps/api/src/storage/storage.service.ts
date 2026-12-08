@@ -1,13 +1,20 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { Injectable } from "@nestjs/common";
 
 import { sha256Hex } from "@bugbounty/shared";
 
+const API_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+
+function uploadRoot() {
+  return resolve(API_ROOT, process.env.UPLOAD_ROOT || "uploads");
+}
+
 @Injectable()
 export class StorageService {
-  private readonly root = process.env.UPLOAD_ROOT ?? "./apps/api/uploads";
+  private readonly root = uploadRoot();
 
   async persistAttachments(reportId: string, attachments: Array<{ fileName: string; mimeType: string; contentBase64: string }>) {
     const reportDir = join(this.root, reportId);

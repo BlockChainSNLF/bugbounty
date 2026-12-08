@@ -1,14 +1,15 @@
 node_modules
 .next
 dist
-.env
-.env.local
 storage
 !apps/api/src/storage/
 coverage
-apps/api/uploads
+**/uploads
 apps/api/.data
 tsconfig.tsbuildinfo
 
 .vercel
-.env*
+.env
+.env.*
+!.env.example
+Contracts/ignition/deployments/chain-31337/
