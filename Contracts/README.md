@@ -10,7 +10,7 @@ El porqué de cada regla está en [`../docs/DESIGN.md`](../docs/DESIGN.md) y el 
 ## Scripts
 
 ```bash
-npm test                 # 37 tests: unitarios, integración, invariantes y regresiones de v1
+npm test                 # 39 tests: unitarios, integración, invariantes y regresiones de v1
 npm run node             # nodo local de Hardhat
 npm run deploy:local     # deploy + bootstrap contra el nodo local
 npm run deploy:sepolia   # deploy + bootstrap en Sepolia

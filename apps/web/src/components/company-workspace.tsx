@@ -6,7 +6,7 @@ import { CompanyBountiesPanel, RegisterBountyForm } from "./forms";
 import { api } from "../lib/api";
 import { getStoredSession, SESSION_EVENT } from "../lib/session";
 
-type Session = { address: string; role: string };
+type Session = { address: string; role: string; companyApproved?: boolean };
 type Tab = "programs" | "create";
 
 export function CompanyWorkspace() {
@@ -61,7 +61,7 @@ export function CompanyWorkspace() {
     return <section className="workspace-layout"><div className="empty">Loading company workspace…</div></section>;
   }
 
-  if (!session || !["company", "admin"].includes(session.role)) {
+  if (!session) {
     return (
       <section className="workspace-layout">
         <div className="page-heading">
@@ -69,7 +69,7 @@ export function CompanyWorkspace() {
         </div>
         <div className="empty">
           <h3>Company workspace</h3>
-          <p>{!session ? "Connect an approved company account to create and manage bounties." : "This account doesn't have company permissions."}</p>
+          <p>Connect a company wallet to create and manage bounties.</p>
           {error ? <p className="danger">{error}</p> : null}
         </div>
       </section>
@@ -85,7 +85,9 @@ export function CompanyWorkspace() {
         </div>
         <nav className="tabs">
           <button type="button" className={`tab${tab === "programs" ? " tab-active" : ""}`} onClick={() => setTab("programs")}>My bounties</button>
-          <button type="button" className={`tab${tab === "create" ? " tab-active" : ""}`} onClick={() => setTab("create")}>Create bounty</button>
+          {session.companyApproved ? (
+            <button type="button" className={`tab${tab === "create" ? " tab-active" : ""}`} onClick={() => setTab("create")}>Create bounty</button>
+          ) : null}
         </nav>
       </div>
 

@@ -29,6 +29,28 @@ export class AdminService {
     return { intent: managerIntent("removeArbitrator", [address(arbitrator)]) };
   }
 
+  registryParamsIntent(body: { stakeBps?: unknown; disputeWindow?: unknown }) {
+    const stakeBps = Number(body.stakeBps);
+    const disputeWindow = Number(body.disputeWindow);
+    if (!Number.isInteger(stakeBps) || stakeBps < 100 || stakeBps > 1000) throw new BadRequestException("The stake must be between 1% and 10%");
+    if (!Number.isInteger(disputeWindow) || disputeWindow < 60 || disputeWindow > 30 * 24 * 3600) {
+      throw new BadRequestException("The dispute window must be between 1 minute and 30 days");
+    }
+    return { intent: registryIntent("setParams", [String(stakeBps), String(disputeWindow)]) };
+  }
+
+  managerParamsIntent(body: { disputeFeeWei?: unknown; votingPeriod?: unknown; minPanel?: unknown }) {
+    const fee = typeof body.disputeFeeWei === "string" && /^[1-9][0-9]*$/.test(body.disputeFeeWei) ? BigInt(body.disputeFeeWei) : 0n;
+    const votingPeriod = Number(body.votingPeriod);
+    const minPanel = Number(body.minPanel);
+    if (fee <= 0n || fee > 10n ** 17n) throw new BadRequestException("The dispute fee must be above 0 and at most 0.1 ETH");
+    if (!Number.isInteger(votingPeriod) || votingPeriod < 60 || votingPeriod > 30 * 24 * 3600) {
+      throw new BadRequestException("The voting period must be between 1 minute and 30 days");
+    }
+    if (!Number.isInteger(minPanel) || minPanel < 3 || minPanel > 15) throw new BadRequestException("The minimum panel must be between 3 and 15");
+    return { intent: managerIntent("setParams", [fee.toString(), String(votingPeriod), String(minPanel)]) };
+  }
+
   async overview() {
     const [companies, arbitrators, bounties, disputes, owners] = await Promise.all([
       this.db.query("select c.address, c.approved, u.alias from companies c left join users u on u.address = c.address order by c.approved desc, c.address"),

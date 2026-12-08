@@ -22,7 +22,7 @@ export class BountiesController {
 
   @Get("bounties/mine")
   async listMine(@Headers("authorization") authorization?: string) {
-    const session = await this.authService.requireRole(authorization, ["company"]);
+    const session = await this.authService.requireSession(authorization);
     return this.bountiesService.listForCompany(session.address);
   }
 

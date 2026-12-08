@@ -34,6 +34,18 @@ export class AdminController {
     return this.adminService.addArbitratorIntent(body?.address);
   }
 
+  @Post("registry-params")
+  async registryParams(@Headers("authorization") authorization: string | undefined, @Body() body: Record<string, unknown>) {
+    await this.authService.requireRole(authorization, ["admin"]);
+    return this.adminService.registryParamsIntent(body ?? {});
+  }
+
+  @Post("manager-params")
+  async managerParams(@Headers("authorization") authorization: string | undefined, @Body() body: Record<string, unknown>) {
+    await this.authService.requireRole(authorization, ["admin"]);
+    return this.adminService.managerParamsIntent(body ?? {});
+  }
+
   @Delete("arbitrators/:address")
   async removeArbitrator(@Headers("authorization") authorization: string | undefined, @Param("address") address: string) {
     await this.authService.requireRole(authorization, ["admin"]);

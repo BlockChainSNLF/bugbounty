@@ -97,8 +97,9 @@ export class IndexerService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.catchUp(config);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error("indexer stalled:", message);
+      const detail = error instanceof Error ? error.message : String(error);
+      console.error("indexer stalled:", detail);
+      const message = detail.replace(/https?:\/\/\S+/g, "[rpc]").split("\n")[0];
       await this.db.query(
         `insert into indexer_state (id, last_block, status, error, updated_at) values (1, $1, 'stalled', $2, now())
          on conflict (id) do update set status = 'stalled', error = excluded.error, updated_at = now()`,

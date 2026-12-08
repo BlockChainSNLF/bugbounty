@@ -48,21 +48,24 @@ Los tests de la API necesitan un Postgres vacío en `DATABASE_URL`, porque borra
 
 ## Arranque local con una red de prueba
 
+Lo que se usó para probar el flujo completo fue `anvil` (de Foundry) con el chain id de Sepolia, así la web y las wallets no cambian de red:
+
 1. Copiar `.env.example` a `.env`.
-2. Levantar un nodo local: `npm --prefix Contracts run node`.
-3. Desplegar los contratos:
+2. Levantar la red: `anvil --chain-id 11155111`.
+3. Desplegar los contratos con las cuentas de prueba de anvil:
 
    ```bash
    ARBITRATOR_ADDRESSES=0x...,0x...,0x...,0x... \
    COMPANY_ADDRESSES=0x... \
+   DEPLOYMENT_OUT=/tmp/local-deployment.json \
    npm --prefix Contracts run deploy:local
    ```
 
-   El script deploya `DisputeManager` y `BountyRegistry`, los conecta, registra árbitros y empresas, y escribe las direcciones y el bloque inicial en `packages/shared/src/deployments/<chainId>.json`. Con `DEPLOYMENT_OUT=<ruta>` escribe en otro lado.
-4. Completar en `.env`: `RPC_URL`, `REGISTRY_ADDRESS`, `DISPUTE_MANAGER_ADDRESS`, `START_BLOCK` y `CONFIRMATIONS=0`.
+   El script deploya `DisputeManager` y `BountyRegistry`, los conecta, registra árbitros y empresas, y escribe las direcciones y el bloque inicial. Sin `DEPLOYMENT_OUT` escribe en `packages/shared/src/deployments/<chainId>.json`, que es el archivo de Sepolia: para pruebas locales conviene mandarlo a otro lado.
+4. Completar en `.env`: `RPC_URL=http://127.0.0.1:8545`, `NEXT_PUBLIC_RPC_URL` igual, `REGISTRY_ADDRESS`, `DISPUTE_MANAGER_ADDRESS`, `START_BLOCK` y `CONFIRMATIONS=0`.
 5. Levantar API, web y admin.
 
-La cuenta que deploya es la dueña de los dos contratos y entra a la consola admin.
+La cuenta que deploya es la dueña de los dos contratos y entra a la consola admin. Para usar el nodo de Hardhat (`npm --prefix Contracts run node`, chain id 31337) hay que poner `CHAIN_ID=31337` y `NEXT_PUBLIC_CHAIN_ID=31337`; ese camino no se probó de punta a punta.
 
 ## Deploy en Sepolia
 

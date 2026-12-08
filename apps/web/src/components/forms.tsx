@@ -247,7 +247,7 @@ export function CompanyBountiesPanel({ refreshKey }: { refreshKey: number }) {
       <CreditsPanel refreshKey={tick} />
       {error ? <p className="danger">{error}</p> : null}
       {!bounties.length && !error ? (
-        <div className="empty"><h3>No bounties yet</h3><p>Publish one in the <strong>Create bounty</strong> tab.</p></div>
+        <div className="empty"><h3>No bounties yet</h3><p>Approved companies publish bounties in the <strong>Create bounty</strong> tab.</p></div>
       ) : null}
       {bounties.map((bounty) => {
         const open = bounty.reports.filter((report) => ["PENDING", "REJECTED", "DISPUTED"].includes(report.status));

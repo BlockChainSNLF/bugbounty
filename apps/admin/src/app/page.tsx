@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { formatEther } from "viem";
+import { formatEther, parseEther } from "viem";
 
 import { api } from "../lib/api";
 import { connectPreferredWallet, getActiveWalletAccount, getWalletAccounts, requestWalletAccounts, signMessage } from "../lib/wallet";
@@ -165,6 +165,80 @@ function AddressForm({
   );
 }
 
+type ChainConfig = {
+  registryParams: { stake_bps: number; dispute_window: number } | null;
+  managerParams: { dispute_fee: string; voting_period: number; min_panel: number } | null;
+};
+
+function ParamsPanel({ onDone }: { onDone(): void }) {
+  const [config, setConfig] = useState<ChainConfig | null>(null);
+  const [registry, setRegistry] = useState({ stakePercent: "", windowHours: "" });
+  const [manager, setManager] = useState({ feeEth: "", votingHours: "", minPanel: "" });
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+
+  async function load() {
+    const value = await api<ChainConfig>("/config");
+    setConfig(value);
+    if (value.registryParams) {
+      setRegistry({ stakePercent: String(value.registryParams.stake_bps / 100), windowHours: String(value.registryParams.dispute_window / 3600) });
+    }
+    if (value.managerParams) {
+      setManager({
+        feeEth: formatEther(BigInt(value.managerParams.dispute_fee)),
+        votingHours: String(value.managerParams.voting_period / 3600),
+        minPanel: String(value.managerParams.min_panel),
+      });
+    }
+  }
+
+  useEffect(() => { void load().catch(() => undefined); }, []);
+
+  async function submit(kind: "registry" | "manager") {
+    const account = window.localStorage.getItem("bugbounty.admin.address");
+    if (!account) return;
+    try {
+      setPending(kind);
+      setError(null);
+      const body = kind === "registry"
+        ? { stakeBps: Math.round(Number(registry.stakePercent) * 100), disputeWindow: Math.round(Number(registry.windowHours) * 3600) }
+        : { disputeFeeWei: parseEther(manager.feeEth || "0").toString(), votingPeriod: Math.round(Number(manager.votingHours) * 3600), minPanel: Number(manager.minPanel) };
+      const { intent } = await api<{ intent: Intent }>(`/admin/${kind}-params`, { method: "POST", body: JSON.stringify(body) });
+      await sendIntent(intent, account);
+      await load();
+      onDone();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message.split("\n")[0] : "The transaction failed");
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <div className="panel">
+      <div className="form-header">
+        <span className="eyebrow">Rules for new bounties and disputes</span>
+        <h2>Parameters</h2>
+      </div>
+      <p className="muted">Changes apply only to bounties and disputes created afterwards. Existing ones keep the values they were created with.</p>
+      <div className="dashboard-grid" style={{ marginBottom: 0 }}>
+        <form onSubmit={(event) => { event.preventDefault(); void submit("registry"); }}>
+          <label><span>Stake, % of a claim (1 to 10)</span><input inputMode="decimal" value={registry.stakePercent} onChange={(event) => setRegistry({ ...registry, stakePercent: event.target.value })} /></label>
+          <label><span>Dispute window, hours</span><input inputMode="decimal" value={registry.windowHours} onChange={(event) => setRegistry({ ...registry, windowHours: event.target.value })} /></label>
+          <button disabled={pending !== null || !config} type="submit">{pending === "registry" ? "Saving…" : "Save registry rules"}</button>
+        </form>
+        <form onSubmit={(event) => { event.preventDefault(); void submit("manager"); }}>
+          <label><span>Dispute fee, ETH (max 0.1)</span><input inputMode="decimal" value={manager.feeEth} onChange={(event) => setManager({ ...manager, feeEth: event.target.value })} /></label>
+          <label><span>Voting period, hours</span><input inputMode="decimal" value={manager.votingHours} onChange={(event) => setManager({ ...manager, votingHours: event.target.value })} /></label>
+          <label><span>Minimum panel (3 to 15)</span><input inputMode="numeric" value={manager.minPanel} onChange={(event) => setManager({ ...manager, minPanel: event.target.value })} /></label>
+          <button disabled={pending !== null || !config} type="submit">{pending === "manager" ? "Saving…" : "Save dispute rules"}</button>
+        </form>
+      </div>
+      {error ? <p className="danger">{error}</p> : null}
+    </div>
+  );
+}
+
 function IndexerPanel() {
   const [status, setStatus] = useState<IndexerStatus | null>(null);
   useEffect(() => {
@@ -308,6 +382,9 @@ export default function AdminPage() {
           onDone={refresh}
         />
         <IndexerPanel />
+      </section>
+      <section style={{ marginBottom: 18 }}>
+        <ParamsPanel onDone={refresh} />
       </section>
       <section className="dashboard-grid">
         <DataPanel title="Companies" eyebrow="Approved on-chain">

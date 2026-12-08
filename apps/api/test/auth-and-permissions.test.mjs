@@ -240,6 +240,25 @@ describe("permissions", () => {
     await rejects(reports.getForViewer(await auth.requireSession(otherCompany.header), commitment), 403);
   });
 
+  it("a revoked company keeps managing its bounties and a removed arbitrator keeps its earlier disputes", async () => {
+    await chain(db, [
+      event("registry", "CompanyRevoked", { company: company.address }),
+      event("manager", "ArbitratorRemoved", { arbitrator: panel[1].address, seq: 6n }),
+    ]);
+    const revoked = await auth.requireSession(company.header);
+    assert.equal(revoked.role, "hunter");
+    const own = await bounties.listForCompany(revoked.address);
+    assert.equal(own.length, 1);
+    await rejects(bounties.createDraft(revoked, { title: "t", description: "d", rewardWei: "1" }), 403);
+    await reports.getForViewer(revoked, commitment);
+
+    const removed = await auth.requireSession(panel[1].header);
+    assert.equal(removed.role, "hunter");
+    await disputes.voteIntent(removed, "1", false);
+    assert.equal((await disputes.listFor(removed)).length, 1);
+    await chain(db, [event("registry", "CompanyApproved", { company: company.address })]);
+  });
+
   it("an arbitrator cannot vote twice and only voters can claim the fee", async () => {
     const voter = await auth.requireSession(panel[0].header);
     await chain(db, [event("manager", "VoteCast", { disputeId: 1n, arbitrator: panel[0].address, upheld: true })]);

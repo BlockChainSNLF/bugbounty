@@ -142,6 +142,32 @@ describe("BountyRegistry + DisputeManager", async function () {
     assert.equal(await status(registry, noQuorum.reportId), Status.REJECTED);
   });
 
+  it("v1 regression: a recipient that rejects ETH does not block anyone else", async function () {
+    const { registry } = await deploy();
+    const rejecting = await viem.deployContract("RejectingHunter", [registry.address]);
+    await rejecting.write.submit([1n, commitment()], { value: STAKE });
+    await registry.write.submitReport([1n, commitment()], { account: hunter.account, value: STAKE });
+    await registry.write.acceptReport([1n], { account: company.account });
+    await registry.write.acceptReport([2n], { account: company.account });
+    await viem.assertions.revertWithCustomError(rejecting.write.withdraw(), registry, "TransferFailed");
+    await registry.write.withdraw({ account: hunter.account });
+    assert.equal(await registry.read.credits([hunter.account.address]), 0n);
+    assert.equal(await registry.read.credits([rejecting.address]), REWARD + STAKE);
+  });
+
+  it("v1 regression: a report that wins a dispute after another was accepted still gets paid", async function () {
+    const { manager, registry } = await deploy();
+    await registry.write.submitReport([1n, commitment()], { account: outsider.account, value: STAKE });
+    await registry.write.acceptReport([1n], { account: company.account });
+    const { reportId, disputeId } = await disputedReport(registry);
+    for (const voter of [a1, a2, a3]) {
+      await manager.write.vote([disputeId, true], { account: voter.account });
+    }
+    await manager.write.resolve([disputeId]);
+    assert.equal(await status(registry, reportId), Status.ACCEPTED);
+    assert.equal(await registry.read.credits([hunter.account.address]), CLAIM + STAKE);
+  });
+
   it("the company cannot vote on a dispute about its own bounty even if it is an arbitrator", async function () {
     const { manager, registry } = await deploy();
     await manager.write.addArbitrator([company.account.address]);
