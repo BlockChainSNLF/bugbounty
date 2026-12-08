@@ -4,9 +4,8 @@ import type { Abi, AbiFunction } from "viem";
 import { bountyRegistryAbi, disputeManagerAbi } from "@bugbounty/shared/contracts-v2";
 
 import { api } from "./api";
-import { sepolia } from "wagmi/chains";
 
-import { wagmiConfig } from "./wagmi";
+import { appChain, wagmiConfig } from "./wagmi";
 
 export type Intent = {
   contract: "registry" | "manager";
@@ -50,10 +49,10 @@ export async function sendIntent(intent: Intent, onSubmitted?: (hash: `0x${strin
     args: coerceArgs(abi, intent.functionName, intent.args),
     value: BigInt(intent.value || "0"),
     account: account.address,
-    chainId: sepolia.id,
+    chainId: appChain.id,
   } as never);
   onSubmitted?.(hash);
-  const receipt = await waitForTransactionReceipt(wagmiConfig, { hash, chainId: sepolia.id });
+  const receipt = await waitForTransactionReceipt(wagmiConfig, { hash, chainId: appChain.id });
   if (receipt.status !== "success") {
     throw new Error("The transaction reverted.");
   }

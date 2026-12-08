@@ -218,7 +218,7 @@ export class ReportsService {
 
   private async assertCanView(session: WalletSession, report: ReportRow) {
     const actor = session.address;
-    if (session.isAdmin || report.author === actor || (report.company === actor && report.report_id)) {
+    if (report.author === actor || (report.company === actor && report.report_id)) {
       return;
     }
     if (report.report_id) {

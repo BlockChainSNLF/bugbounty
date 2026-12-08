@@ -8,6 +8,7 @@
     "build": "nest build",
     "start": "node dist/main.js",
     "lint": "tsc --noEmit",
+    "indexer:rebuild": "node scripts/rebuild-indexer.mjs",
     "test": "nest build && node --test --test-concurrency=1 test/*.test.mjs"
   },
   "dependencies": {

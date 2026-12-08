@@ -224,6 +224,15 @@ describe("permissions", () => {
     assert.equal((await disputes.listFor(voter)).length, 1);
   });
 
+  it("the platform owner cannot read report contents", async () => {
+    const owner = await login(auth, newAccount());
+    await chain(db, [event("registry", "OwnershipTransferred", { previousOwner: "0x00000000000000000000000000000000000000cc", newOwner: owner.address })]);
+    const session = await auth.requireSession(owner.header);
+    assert.equal(session.isAdmin, true);
+    await rejects(reports.getForViewer(session, commitment), 403);
+    await rejects(disputes.getForViewer(session, "1"), 403);
+  });
+
   it("shows a dispute to its participants and nobody else", async () => {
     await disputes.getForViewer(await auth.requireSession(hunter.header), "1");
     await disputes.getForViewer(await auth.requireSession(company.header), "1");

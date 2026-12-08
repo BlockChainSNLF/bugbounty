@@ -6,9 +6,8 @@ import {
   writeContract,
 } from "@wagmi/core";
 import type { Abi } from "viem";
-import { sepolia } from "wagmi/chains";
 
-import { wagmiConfig } from "./wagmi";
+import { appChain, wagmiConfig } from "./wagmi";
 
 export function getActiveWalletAccount() {
   return getAccount(wagmiConfig).address?.toLowerCase() ?? null;
@@ -94,11 +93,11 @@ export async function writeContractAction(parameters: {
     functionName: parameters.functionName,
     args: parameters.args,
     account: parameters.account,
-    chainId: sepolia.id,
+    chainId: appChain.id,
   });
 }
 
 
 export async function waitForTransactionReceipt(hash: `0x${string}`) {
-  return wagmiWaitForTransactionReceipt(wagmiConfig, { hash, chainId: sepolia.id });
+  return wagmiWaitForTransactionReceipt(wagmiConfig, { hash, chainId: appChain.id });
 }

@@ -46,14 +46,16 @@ export class DisputesService {
   constructor(private readonly db: DatabaseService) {}
 
   async listFor(session: WalletSession) {
-    const filter = session.isAdmin ? "" : `where ${eligibleVoter("$1")}`;
-    const result = await this.db.query<DisputeRow>(`${DISPUTE_SELECT} ${filter} order by d.dispute_id desc limit 100`, [session.address]);
+    const result = await this.db.query<DisputeRow>(
+      `${DISPUTE_SELECT} where ${eligibleVoter("$1")} order by d.dispute_id desc limit 100`,
+      [session.address],
+    );
     return this.withVotes(result.rows);
   }
 
   async getForViewer(session: WalletSession, disputeId: string) {
     const dispute = await this.load(session.address, disputeId);
-    if (!session.isAdmin && dispute.hunter !== session.address && dispute.company !== session.address && !dispute.can_vote) {
+    if (dispute.hunter !== session.address && dispute.company !== session.address && !dispute.can_vote) {
       throw new ForbiddenException("You are not a participant in this dispute");
     }
     const [withVotes] = await this.withVotes([dispute]);
