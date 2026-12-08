@@ -269,8 +269,8 @@ export function CompanyBountiesPanel({ refreshKey }: { refreshKey: number }) {
                 <p className="muted" style={{ margin: "6px 0 0", maxWidth: "60ch" }}>{bounty.description}</p>
               </div>
               <div style={{ textAlign: "right" }}>
-                <div style={{ font: "700 20px var(--font-display)", color: "var(--ink)" }}>{formatEther(BigInt(bounty.reward_wei))} ETH</div>
-                <div className="mono" style={{ fontSize: 10, color: "var(--success)" }}>reward</div>
+                <div style={{ font: "400 24px/1.1 var(--font-display)", color: "var(--ink)", whiteSpace: "nowrap" }}>{formatEther(BigInt(bounty.reward_wei))} ETH</div>
+                <div className="muted" style={{ fontSize: 13 }}>reward</div>
               </div>
             </div>
 
@@ -281,12 +281,12 @@ export function CompanyBountiesPanel({ refreshKey }: { refreshKey: number }) {
             </div>
 
             <div className="grid" style={{ marginTop: 16, gap: 10 }}>
-              <strong style={{ font: "600 12px var(--font-mono)", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--muted)" }}>Active reports</strong>
+              <strong style={{ font: "600 13px var(--font-body)", color: "var(--muted)" }}>Active reports</strong>
               {activeReports.length ? activeReports.map((report) => (
                 <div className="list-row" key={report.id}>
                   <div>
                     <Link href={`/reports/${report.id}`} style={{ color: "var(--ink)", textDecoration: "none", fontWeight: 600 }}>{report.title}</Link>
-                    <span style={{ display: "inline-flex", gap: 8, marginTop: 4 }}>
+                    <span style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: 6, marginTop: 4 }}>
                       hunter <AddressDisplay address={report.author_address} alias={report.author_alias} link={false} />
                     </span>
                   </div>
@@ -310,12 +310,12 @@ export function CompanyBountiesPanel({ refreshKey }: { refreshKey: number }) {
 
             {resolvedReports.length ? (
               <div className="grid" style={{ marginTop: 16, gap: 10 }}>
-                <strong style={{ font: "600 12px var(--font-mono)", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--muted)" }}>Resolved</strong>
+                <strong style={{ font: "600 13px var(--font-body)", color: "var(--muted)" }}>Resolved</strong>
                 {resolvedReports.map((report) => (
                   <div className="list-row" key={report.id}>
                     <div>
                       <Link href={`/reports/${report.id}`} style={{ color: "var(--ink)", textDecoration: "none", fontWeight: 600 }}>{report.title}</Link>
-                      <span style={{ display: "inline-flex", gap: 8, marginTop: 4 }}>
+                      <span style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: 6, marginTop: 4 }}>
                         hunter <AddressDisplay address={report.author_address} alias={report.author_alias} link={false} />
                         {report.dispute_id ? ` · dispute ${report.dispute_result ?? report.dispute_status ?? "open"}` : ""}
                       </span>
@@ -376,13 +376,13 @@ export function ProgramsList({ onReport }: { onReport(address: string): void }) 
               <AddressDisplay address={bounty.company_address} alias={bounty.company_alias} />
             </div>
             <div style={{ textAlign: "right" }}>
-              <div style={{ font: "700 20px var(--font-display)", color: "var(--ink)" }}>{formatEther(BigInt(bounty.reward_wei))} ETH</div>
-              <div className="mono" style={{ fontSize: 10, color: "var(--success)" }}>reward</div>
+              <div style={{ font: "400 24px/1.1 var(--font-display)", color: "var(--ink)", whiteSpace: "nowrap" }}>{formatEther(BigInt(bounty.reward_wei))} ETH</div>
+              <div className="muted" style={{ fontSize: 13 }}>reward</div>
             </div>
           </div>
-          <p className="muted" style={{ margin: "14px 0 0", font: "400 13px/1.55 var(--font-body)" }}>{bounty.description}</p>
+          <p className="muted" style={{ margin: "14px 0 0", font: "400 14px/1.6 var(--font-body)" }}>{bounty.description}</p>
           {bounty.out_of_scope ? (
-            <div style={{ marginTop: 10, padding: "8px 12px", background: "var(--surface)", borderRadius: 6, font: "400 12px/1.5 var(--font-body)" }}>
+            <div style={{ marginTop: 12, padding: "10px 12px", background: "var(--surface2)", borderRadius: 6, font: "400 13px/1.5 var(--font-body)" }}>
               <span style={{ fontWeight: 600, color: "var(--ink)" }}>Out of scope: </span>
               <span className="muted">{bounty.out_of_scope}</span>
             </div>
@@ -620,11 +620,11 @@ export function HunterReportsPanel({ refreshKey }: { refreshKey: number }) {
       {reports.length ? reports.map((report) => (
         <div className="list-row" key={report.id}>
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
               <strong>{report.title}</strong>
               <StatusPill status={report.status} />
             </div>
-            <span style={{ display: "inline-flex", gap: 6, marginTop: 4, alignItems: "center" }}>
+            <span style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4, alignItems: "baseline" }}>
               {report.bounty_title} · <AddressDisplay address={report.company_address ?? report.bounty_address} alias={report.company_alias} link={false} />
               {report.dispute_id ? ` · dispute ${report.dispute_result ?? report.dispute_status ?? "open"}` : ""}
             </span>

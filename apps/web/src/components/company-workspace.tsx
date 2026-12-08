@@ -105,7 +105,7 @@ export function CompanyWorkspace() {
                 "Accept to pay automatically or reject (which can be disputed).",
               ].map((text, i) => (
                 <div key={i} style={{ display: "flex", gap: 14 }}>
-                  <span style={{ font: "700 13px var(--font-mono)", color: "var(--accent)", minWidth: 22, flexShrink: 0 }}>0{i + 1}</span>
+                  <span style={{ font: "400 20px/1.1 var(--font-display)", color: "var(--accent)", minWidth: 18, flexShrink: 0 }}>{i + 1}</span>
                   <p className="muted" style={{ margin: 0, fontSize: 14, lineHeight: 1.55 }}>{text}</p>
                 </div>
               ))}

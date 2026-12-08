@@ -168,17 +168,17 @@ export function ReportDetail({ id }: { id: string }) {
           <div>
             <p className="eyebrow" style={{ margin: "0 0 8px" }}>Report</p>
             <h2>{report.title}</h2>
-            <span style={{ display: "inline-flex", gap: 8, marginTop: 6 }}>
+            <span style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: 6, marginTop: 6 }}>
               hunter <AddressDisplay address={report.author_address} link={false} />
             </span>
           </div>
           <span className="pill pill-info">{STATUS_LABEL[report.status] ?? report.status}</span>
         </div>
-        <p className="muted" style={{ marginTop: 14 }}>{report.description}</p>
+        <p style={{ marginTop: 14, maxWidth: "70ch" }}>{report.description}</p>
         {report.poc ? (
           <div style={{ marginTop: 14 }}>
-            <strong style={{ font: "600 12px var(--font-mono)", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--muted)" }}>Reproduction steps</strong>
-            <p className="muted" style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>{report.poc}</p>
+            <strong style={{ font: "600 13px var(--font-body)", color: "var(--muted)" }}>Reproduction steps</strong>
+            <p style={{ whiteSpace: "pre-wrap", marginTop: 8, padding: "12px 14px", background: "var(--surface2)", borderRadius: 6, font: "400 13px/1.6 var(--font-mono)", overflowWrap: "anywhere" }}>{report.poc}</p>
           </div>
         ) : null}
       </div>
