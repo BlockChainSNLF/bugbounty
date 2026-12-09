@@ -42,6 +42,9 @@ jobs:
       - name: Build shared package
         run: npm run build:shared
 
+      - name: The API never reads the chain directly
+        run: "! grep -rn readContract apps/api/src"
+
       - name: Typecheck
         run: npm run lint
 

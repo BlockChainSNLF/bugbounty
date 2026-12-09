@@ -63,10 +63,8 @@ export function WalletSessionSync() {
             return;
           }
         }
-        const home = ROLE_HOME[session.role] ?? "/";
-        const onOtherRoleHome = PROTECTED_PATHS.some((path) => pathname.startsWith(path)) && !pathname.startsWith(home);
-        if ((!alreadyHadSession && pathname === "/") || onOtherRoleHome) {
-          router.replace(home);
+        if (!alreadyHadSession && pathname === "/") {
+          router.replace(ROLE_HOME[session.role] ?? "/hunter");
         }
       })
       .catch((caught) => {

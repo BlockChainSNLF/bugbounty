@@ -2,7 +2,7 @@
 
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useDisconnect } from "wagmi";
 
@@ -168,7 +168,14 @@ function AccountMenu({
   );
 }
 
+const WORKSPACES = [
+  { href: "/hunter", label: "Hunt" },
+  { href: "/company", label: "Company" },
+  { href: "/arbitrator", label: "Arbitration" },
+];
+
 export function RoleLinks() {
+  const pathname = usePathname();
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const { disconnect } = useDisconnect();
@@ -203,6 +210,20 @@ export function RoleLinks() {
         <span className="brand-mark">BB</span>
         <span>BugBounty <span style={{ color: "var(--accent)" }}>Grid</span></span>
       </Link>
+
+      {session ? (
+        <nav className="nav" aria-label="Workspaces">
+          {WORKSPACES.map((workspace) => (
+            <Link
+              key={workspace.href}
+              href={workspace.href}
+              className={`nav-link${pathname.startsWith(workspace.href) ? " nav-link-active" : ""}`}
+            >
+              {workspace.label}
+            </Link>
+          ))}
+        </nav>
+      ) : null}
 
       <div className="topbar-right">
         <ConnectButton.Custom>

@@ -3,11 +3,11 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "test": "hardhat test test/Bounty.ts test/DisputeContract.ts",
-    "test:live": "hardhat test test/BountyLive.ts",
+    "test": "hardhat test",
+    "export:abis": "hardhat compile && node scripts/export-abis.mjs",
     "node": "hardhat node",
-    "bootstrap:local": "hardhat run scripts/bootstrap-local.ts --network localhost",
-    "bootstrap:sepolia": "hardhat run scripts/bootstrap-sepolia.ts --network sepolia"
+    "deploy:local": "hardhat run scripts/deploy.ts --network localhost",
+    "deploy:sepolia": "hardhat run scripts/deploy.ts --network sepolia"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-ignition": "^3.1.6",

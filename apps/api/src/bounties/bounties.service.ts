@@ -1,257 +1,157 @@
-import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { createPublicClient, http } from "viem";
+import { randomBytes } from "node:crypto";
 
-import { bountyAbi } from "@bugbounty/shared/contracts";
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 
+import type { WalletSession } from "@bugbounty/shared";
+
+import { chainConfig, hashText, requireChainConfig } from "../chain/chain.js";
+import { registryIntent } from "../chain/intents.js";
 import { DatabaseService } from "../db/database.service.js";
+
+const BOUNTY_COLUMNS = `
+  b.bounty_id::text as bounty_id,
+  b.company,
+  cu.alias as company_alias,
+  coalesce(m.title, 'Untitled bounty') as title,
+  coalesce(m.description, '') as description,
+  coalesce(m.out_of_scope, '') as out_of_scope,
+  b.reward::text as reward,
+  b.dispute_fee::text as dispute_fee,
+  b.stake_bps,
+  b.dispute_window,
+  b.escrow::text as escrow,
+  b.reserved::text as reserved,
+  (b.escrow - b.reserved)::text as free_escrow,
+  div((b.reward + b.dispute_fee) * b.stake_bps, 10000)::text as stake,
+  (b.escrow - b.reserved >= b.reward + b.dispute_fee) as accepting_reports,
+  (select count(*) from reports r where r.bounty_id = b.bounty_id)::int as report_count,
+  b.created_tx
+`;
+
+const BOUNTY_FROM = `
+  from bounties b
+  left join bounty_metadata m on m.metadata_hash = b.metadata_hash and m.company = b.company
+  left join users cu on cu.address = b.company
+`;
+
+function cleanText(value: unknown, field: string, max: number, required = true) {
+  if (typeof value !== "string") {
+    if (required) throw new BadRequestException(`${field} is required`);
+    return "";
+  }
+  const text = value.trim();
+  if (required && !text) throw new BadRequestException(`${field} is required`);
+  if (text.length > max) throw new BadRequestException(`${field} is too long`);
+  return text;
+}
 
 @Injectable()
 export class BountiesService {
   constructor(private readonly db: DatabaseService) {}
 
-  getDeploySpec() {
-    const disputeAddress = process.env.DISPUTE_ADDRESS;
-    const chainId = Number(process.env.CHAIN_ID ?? process.env.NEXT_PUBLIC_CHAIN_ID ?? 11155111);
-    if (!disputeAddress) {
-      throw new NotFoundException("Dispute contract is not configured");
-    }
-
+  async config() {
+    const config = chainConfig();
+    const registry = await this.db.query("select stake_bps, dispute_window, arbitrator from registry_params where id = 1");
+    const manager = await this.db.query("select dispute_fee::text as dispute_fee, voting_period, min_panel from manager_params where id = 1");
     return {
-      disputeAddress,
-      chainId,
+      chainId: config?.chainId ?? null,
+      registry: config?.registry ?? null,
+      disputeManager: config?.disputeManager ?? null,
+      registryParams: registry.rows[0] ?? null,
+      managerParams: manager.rows[0] ?? null,
     };
   }
 
-  async create(payload: {
-    address: string;
-    title: string;
-    description: string;
-    outOfScope: string;
-    rewardWei: string;
-    chainId: number;
-    actorAddress: string;
-  }) {
-    const company = await this.db.query<{ company_approved: boolean }>(
-      "select company_approved from users where address = $1",
-      [payload.actorAddress],
-    );
-    if (!company.rows[0]?.company_approved) {
-      throw new ForbiddenException("Company address is not approved");
+  async createDraft(session: WalletSession, body: { title?: unknown; description?: unknown; outOfScope?: unknown; rewardWei?: unknown }) {
+    if (!session.companyApproved) {
+      throw new ForbiddenException("Only approved companies can create bounties");
     }
+    const title = cleanText(body.title, "Title", 120);
+    const description = cleanText(body.description, "Scope", 5000);
+    const outOfScope = cleanText(body.outOfScope, "Out of scope", 5000, false);
+    if (typeof body.rewardWei !== "string" || !/^[1-9][0-9]*$/.test(body.rewardWei)) {
+      throw new BadRequestException("Reward must be a positive amount in wei");
+    }
+    const reward = BigInt(body.rewardWei);
+    if (reward >= 2n ** 96n) throw new BadRequestException("Reward is too large");
 
-    const client = createPublicClient({
-      transport: http(process.env.RPC_URL),
+    const fee = await this.db.query<{ dispute_fee: string }>("select dispute_fee::text as dispute_fee from manager_params where id = 1");
+    if (!fee.rows[0]) throw new BadRequestException("The dispute manager is not indexed yet");
+    const config = requireChainConfig();
+    const metadataHash = hashText({
+      chainId: config.chainId,
+      registry: config.registry,
+      company: session.address,
+      title,
+      description,
+      outOfScope,
+      reward: reward.toString(),
+      salt: randomBytes(16).toString("hex"),
     });
-    const [chainId, companyAddress, rewardWei, disputeAddress] = await Promise.all([
-      client.getChainId(),
-      client.readContract({
-        address: payload.address.toLowerCase() as `0x${string}`,
-        abi: bountyAbi,
-        functionName: "company",
-      }),
-      client.readContract({
-        address: payload.address.toLowerCase() as `0x${string}`,
-        abi: bountyAbi,
-        functionName: "reward",
-      }),
-      client.readContract({
-        address: payload.address.toLowerCase() as `0x${string}`,
-        abi: bountyAbi,
-        functionName: "disputeContract",
-      }),
-    ]);
-
-    if (Number(chainId) !== payload.chainId) {
-      throw new ForbiddenException("Bounty chain does not match the selected network");
-    }
-    if (companyAddress.toLowerCase() !== payload.actorAddress) {
-      throw new ForbiddenException("This bounty was not deployed by the current company account");
-    }
-    if (rewardWei.toString() !== payload.rewardWei) {
-      throw new ForbiddenException("Stored reward does not match the deployed bounty value");
-    }
-    if (String(disputeAddress).toLowerCase() !== String(process.env.DISPUTE_ADDRESS).toLowerCase()) {
-      throw new ForbiddenException("Bounty is linked to a different dispute contract");
-    }
-
     await this.db.query(
-      `insert into bounties (address, title, description, out_of_scope, reward_wei, chain_id, company_address, created_by)
-       values ($1, $2, $3, $4, $5, $6, $7, $7)
-       on conflict (address) do update
-       set title = excluded.title,
-           description = excluded.description,
-           out_of_scope = excluded.out_of_scope,
-           reward_wei = excluded.reward_wei,
-           chain_id = excluded.chain_id`,
-      [
-        payload.address.toLowerCase(),
-        payload.title,
-        payload.description,
-        payload.outOfScope ?? "",
-        payload.rewardWei,
-        payload.chainId,
-        payload.actorAddress,
-      ],
+      `insert into bounty_metadata (metadata_hash, company, title, description, out_of_scope, reward)
+       values ($1, $2, $3, $4, $5, $6)`,
+      [metadataHash, session.address, title, description, outOfScope, reward.toString()],
     );
-
-    return this.getByAddress(payload.address);
+    const value = reward + BigInt(fee.rows[0].dispute_fee);
+    return {
+      metadataHash,
+      intent: registryIntent("createBounty", [reward.toString(), metadataHash], value.toString()),
+    };
   }
 
-  async getByAddress(address: string) {
+  async listOpen() {
     const result = await this.db.query(
-      "select * from bounties where address = $1",
-      [address.toLowerCase()],
+      `select ${BOUNTY_COLUMNS} ${BOUNTY_FROM}
+       where b.escrow - b.reserved >= b.reward + b.dispute_fee
+       order by b.bounty_id desc
+       limit 100`,
     );
-    if (!result.rows[0]) {
-      throw new NotFoundException("Bounty not found");
-    }
+    return result.rows;
+  }
+
+  async getOne(bountyId: string) {
+    if (!/^[0-9]+$/.test(bountyId)) throw new NotFoundException("Bounty not found");
+    const result = await this.db.query(`select ${BOUNTY_COLUMNS} ${BOUNTY_FROM} where b.bounty_id = $1`, [bountyId]);
+    if (!result.rows[0]) throw new NotFoundException("Bounty not found");
     return result.rows[0];
   }
 
-  async listAvailable() {
-    const result = await this.db.query<{
-      address: string;
-      title: string;
-      description: string;
-      out_of_scope: string;
-      reward_wei: string;
-      chain_id: number;
-      company_address: string;
-      company_alias: string | null;
-      created_at: string;
-    }>(
-      `select b.address, b.title, b.description, b.out_of_scope, b.reward_wei, b.chain_id, b.company_address,
-              cu.alias as company_alias, b.created_at
-       from bounties b
-       left join users cu on cu.address = b.company_address
-       order by b.created_at desc`,
+  async listForCompany(company: string) {
+    const bounties = await this.db.query(
+      `select ${BOUNTY_COLUMNS} ${BOUNTY_FROM} where b.company = $1 order by b.bounty_id desc limit 100`,
+      [company],
     );
-
-    if (!result.rows.length) {
-      return [];
-    }
-
-    const client = createPublicClient({
-      transport: http(process.env.RPC_URL),
-    });
-
-    const withStatus = await Promise.all(
-      result.rows.map(async (bounty) => {
-        try {
-          const status = await client.readContract({
-            address: bounty.address as `0x${string}`,
-            abi: bountyAbi,
-            functionName: "status",
-          });
-
-          return {
-            ...bounty,
-            status: Number(status),
-          };
-        } catch {
-          return {
-            ...bounty,
-            status: null,
-          };
-        }
-      }),
-    );
-
-    return withStatus.filter((bounty) => bounty.status === 0);
-  }
-
-  async listForActor(actorAddress: string) {
-    const bounties = await this.db.query<{
-      address: string;
-      title: string;
-      description: string;
-      reward_wei: string;
-      chain_id: number;
-      company_address: string;
-      company_alias: string | null;
-      created_at: string;
-    }>(
-      `select b.address, b.title, b.description, b.reward_wei, b.chain_id, b.company_address,
-              cu.alias as company_alias, b.created_at
-       from bounties b
-       left join users cu on cu.address = b.company_address
-       where b.company_address = $1
-       order by b.created_at desc`,
-      [actorAddress.toLowerCase()],
-    );
-
-    const reports = await this.db.query<{
-      id: string;
-      bounty_address: string;
-      author_address: string;
-      author_alias: string | null;
-      title: string;
-      status: string;
-      report_hash: string;
-      tx_hash: string | null;
-      created_at: string;
-      dispute_id: string | null;
-      dispute_status: string | null;
-      dispute_result: string | null;
-      votes_cast: number | null;
-    }>(
-      `select
-         r.id,
-         r.bounty_address,
-         r.author_address,
-         au.alias as author_alias,
-         r.title,
-         r.status,
-         r.report_hash,
-         r.tx_hash,
-         r.created_at,
-         d.id as dispute_id,
-         d.status as dispute_status,
-         d.result as dispute_result,
-         d.votes_cast
+    const reports = await this.db.query(
+      `select r.report_id::text as report_id, r.bounty_id::text as bounty_id, r.hunter, hu.alias as hunter_alias,
+              r.commitment, r.status, r.rounds, r.dispute_deadline, r.dispute_id::text as dispute_id, r.tx_hash,
+              coalesce(rc.title, 'Untitled report') as title
        from reports r
-       join bounties b on b.address = r.bounty_address
-       left join users au on au.address = r.author_address
-       left join disputes d
-         on d.bounty_address = r.bounty_address
-        and d.report_id_on_chain = r.report_id_on_chain
-       where b.company_address = $1
-       order by r.created_at desc`,
-      [actorAddress.toLowerCase()],
+       join bounties b on b.bounty_id = r.bounty_id
+       left join report_contents rc on rc.commitment = r.commitment
+       left join users hu on hu.address = r.hunter
+       where b.company = $1
+       order by r.report_id asc`,
+      [company],
     );
-
-    const reportsByBounty = new Map<string, typeof reports.rows>();
-    for (const report of reports.rows) {
-      const key = report.bounty_address.toLowerCase();
-      const existing = reportsByBounty.get(key);
-      if (existing) {
-        existing.push(report);
-      } else {
-        reportsByBounty.set(key, [report]);
-      }
-    }
-
     return bounties.rows.map((bounty) => ({
       ...bounty,
-      reports: reportsByBounty.get(bounty.address.toLowerCase()) ?? [],
+      reports: reports.rows.filter((report) => report.bounty_id === bounty.bounty_id),
     }));
   }
 
-  async getReports(address: string, actor: { address: string; isAdmin: boolean }) {
-    const bounty = await this.db.query<{ company_address: string }>(
-      "select company_address from bounties where address = $1",
-      [address.toLowerCase()],
-    );
-    if (!bounty.rows[0]) {
-      throw new NotFoundException("Bounty not found");
-    }
-    if (!actor.isAdmin && bounty.rows[0].company_address.toLowerCase() !== actor.address.toLowerCase()) {
-      throw new ForbiddenException("Only the bounty's company can list its reports");
-    }
-    const result = await this.db.query(
-      "select * from reports where bounty_address = $1 order by created_at desc",
-      [address.toLowerCase()],
-    );
-    return result.rows;
+  async fundIntent(session: WalletSession, bountyId: string, amountWei: unknown) {
+    const bounty = await this.getOne(bountyId);
+    if (bounty.company !== session.address) throw new ForbiddenException("Only the bounty's company can fund it");
+    if (typeof amountWei !== "string" || !/^[1-9][0-9]*$/.test(amountWei)) throw new BadRequestException("Invalid amount");
+    return { intent: registryIntent("fundBounty", [bountyId], amountWei) };
+  }
+
+  async withdrawEscrowIntent(session: WalletSession, bountyId: string, amountWei: unknown) {
+    const bounty = await this.getOne(bountyId);
+    if (bounty.company !== session.address) throw new ForbiddenException("Only the bounty's company can withdraw escrow");
+    if (typeof amountWei !== "string" || !/^[1-9][0-9]*$/.test(amountWei)) throw new BadRequestException("Invalid amount");
+    if (BigInt(amountWei) > BigInt(bounty.free_escrow)) throw new BadRequestException("Amount exceeds the unreserved escrow");
+    return { intent: registryIntent("withdrawFromBounty", [bountyId, amountWei]) };
   }
 }

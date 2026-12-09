@@ -1,0 +1,15 @@
+{
+  "chainId": 11155111,
+  "network": "sepolia",
+  "registry": "0x2e3ae789c8644eae3b7c60c606c35d48bbdefebc",
+  "disputeManager": "0x41ddfcaef92fc754cc26643857962999c392d548",
+  "owner": "0x0570307608447886c3829bad8e1de7b4e2061e09",
+  "startBlock": 12298980,
+  "params": {
+    "disputeFee": "10000000000000000",
+    "votingPeriod": 259200,
+    "minPanel": 3,
+    "stakeBps": 200,
+    "disputeWindow": 259200
+  }
+}

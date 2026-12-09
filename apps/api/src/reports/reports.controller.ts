@@ -14,81 +14,73 @@ export class ReportsController {
   ) {}
 
   @Post()
-  async create(
-    @Headers("authorization") authorization: string | undefined,
-    @Body() body: {
-      bountyAddress: string;
-      title: string;
-      description: string;
-      poc: string;
-      attachments: Array<{ fileName: string; mimeType: string; contentBase64: string }>;
-    },
-  ) {
-    const session = await this.authService.requireRole(authorization, ["hunter", "admin"]);
-    return this.reportsService.create({ ...body, authorAddress: session.address });
-  }
-
-  @Get("mine/list")
-  async listMine(@Headers("authorization") authorization: string | undefined) {
-    const session = await this.authService.requireRole(authorization, ["hunter", "admin"]);
-    return this.reportsService.listByAuthor(session.address);
-  }
-
-  @Get(":id")
-  async getOne(@Headers("authorization") authorization: string | undefined, @Param("id") id: string) {
+  async create(@Headers("authorization") authorization: string | undefined, @Body() body: Record<string, unknown>) {
     const session = await this.authService.requireSession(authorization);
-    await this.reportsService.assertCanViewReport(session, id);
-    return this.reportsService.getById(id);
+    return this.reportsService.createDraft(session, body ?? {});
   }
 
-  @Get(":id/files/:fileId")
+  @Get("mine")
+  async listMine(@Headers("authorization") authorization?: string) {
+    const session = await this.authService.requireSession(authorization);
+    return this.reportsService.listMine(session.address);
+  }
+
+  @Get(":commitment")
+  async getOne(@Headers("authorization") authorization: string | undefined, @Param("commitment") commitment: string) {
+    const session = await this.authService.requireSession(authorization);
+    return this.reportsService.getForViewer(session, commitment);
+  }
+
+  @Get(":commitment/files/:fileId")
   async downloadFile(
     @Headers("authorization") authorization: string | undefined,
-    @Param("id") id: string,
+    @Param("commitment") commitment: string,
     @Param("fileId") fileId: string,
     @Res({ passthrough: true }) res: Response,
   ) {
     const session = await this.authService.requireSession(authorization);
-    await this.reportsService.assertCanViewReport(session, id);
-    const file = await this.reportsService.getFileForDownload(id, fileId);
+    const file = await this.reportsService.getFileForViewer(session, commitment, fileId);
     res.setHeader("Content-Type", file.mime_type);
     res.setHeader("Content-Disposition", `inline; filename="${encodeURIComponent(file.file_name)}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
     return new StreamableFile(createReadStream(file.storage_path));
   }
 
-  @Post(":id/dispute")
-  async disputeIntent(
-    @Headers("authorization") authorization: string | undefined,
-    @Param("id") id: string,
-  ) {
-    const session = await this.authService.requireRole(authorization, ["hunter", "admin"]);
-    return this.reportsService.createDisputeIntent(id, session.address);
+  @Post(":commitment/submit")
+  async submit(@Headers("authorization") authorization: string | undefined, @Param("commitment") commitment: string) {
+    const session = await this.authService.requireSession(authorization);
+    return this.reportsService.submitIntent(session, commitment);
   }
 
-  @Post(":id/resubmit")
-  async resubmitIntent(
-    @Headers("authorization") authorization: string | undefined,
-    @Param("id") id: string,
-  ) {
-    const session = await this.authService.requireRole(authorization, ["hunter", "admin"]);
-    return this.reportsService.createSubmitIntent(id, session.address);
+  @Post(":commitment/accept")
+  async accept(@Headers("authorization") authorization: string | undefined, @Param("commitment") commitment: string) {
+    const session = await this.authService.requireSession(authorization);
+    return this.reportsService.acceptIntent(session, commitment);
   }
 
-  @Post(":id/accept")
-  async acceptIntent(
+  @Post(":commitment/reject")
+  async reject(
     @Headers("authorization") authorization: string | undefined,
-    @Param("id") id: string,
+    @Param("commitment") commitment: string,
+    @Body() body: { reason?: unknown },
   ) {
-    const session = await this.authService.requireRole(authorization, ["company", "admin"]);
-    return this.reportsService.createResolutionIntent(id, session.address, "accept");
+    const session = await this.authService.requireSession(authorization);
+    return this.reportsService.rejectIntent(session, commitment, body?.reason);
   }
 
-  @Post(":id/reject")
-  async rejectIntent(
+  @Post(":commitment/dispute")
+  async dispute(
     @Headers("authorization") authorization: string | undefined,
-    @Param("id") id: string,
+    @Param("commitment") commitment: string,
+    @Body() body: { evidence?: unknown },
   ) {
-    const session = await this.authService.requireRole(authorization, ["company", "admin"]);
-    return this.reportsService.createResolutionIntent(id, session.address, "reject");
+    const session = await this.authService.requireSession(authorization);
+    return this.reportsService.disputeIntent(session, commitment, body?.evidence);
+  }
+
+  @Post(":commitment/finalize")
+  async finalize(@Headers("authorization") authorization: string | undefined, @Param("commitment") commitment: string) {
+    await this.authService.requireSession(authorization);
+    return this.reportsService.finalizeIntent(commitment);
   }
 }

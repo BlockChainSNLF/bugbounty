@@ -6,6 +6,7 @@ import { createSiweMessage } from "viem/siwe";
 
 import type { Role, WalletSession } from "@bugbounty/shared";
 
+import { chainConfig } from "../chain/chain.js";
 import { DatabaseService } from "../db/database.service.js";
 import { parseBearer } from "../common/session.js";
 
@@ -87,12 +88,7 @@ export class AuthService {
       throw new UnauthorizedException("Nonce already used");
     }
 
-    await this.db.query(
-      `insert into users (address, role)
-       values ($1, 'hunter')
-       on conflict (address) do nothing`,
-      [address],
-    );
+    await this.db.query("insert into users (address) values ($1) on conflict (address) do nothing", [address]);
 
     const token = randomBytes(32).toString("hex");
     const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
@@ -146,25 +142,31 @@ export class AuthService {
   }
 
   private async loadSession(token: string): Promise<WalletSession | undefined> {
-    const result = await this.db.query<{ address: string; role: Role | null; company_approved: boolean | null; alias: string | null }>(
-      `select s.address, u.role, u.company_approved, u.alias
+    const registry = chainConfig()?.registry ?? "";
+    const result = await this.db.query<{ address: string; alias: string | null; is_owner: boolean; is_company: boolean; is_arbitrator: boolean }>(
+      `select s.address,
+              u.alias,
+              exists (select 1 from contract_owners o where o.contract = $2 and o.owner = s.address) as is_owner,
+              coalesce((select c.approved from companies c where c.address = s.address), false) as is_company,
+              exists (select 1 from arbitrators a where a.address = s.address and a.removed_seq = 0) as is_arbitrator
        from auth_sessions s
        left join users u on u.address = s.address
        where s.token_hash = $1
          and s.revoked_at is null
          and s.expires_at > now()`,
-      [hashToken(token)],
+      [hashToken(token), registry],
     );
     const row = result.rows[0];
     if (!row) {
       return undefined;
     }
+    const role: Role = row.is_owner ? "admin" : row.is_company ? "company" : row.is_arbitrator ? "arbitrator" : "hunter";
     return {
       token,
       address: row.address,
-      role: row.role ?? "hunter",
-      isAdmin: this.isAdminWallet(row.address),
-      companyApproved: row.company_approved ?? false,
+      role,
+      isAdmin: row.is_owner,
+      companyApproved: row.is_company,
       alias: row.alias ?? null,
     };
   }
@@ -176,8 +178,4 @@ export class AuthService {
     return { origin: url.origin, host: url.host };
   }
 
-  private isAdminWallet(address: string) {
-    const adminWallet = process.env.ADMIN_WALLET?.toLowerCase();
-    return Boolean(adminWallet) && adminWallet === address.toLowerCase();
-  }
 }

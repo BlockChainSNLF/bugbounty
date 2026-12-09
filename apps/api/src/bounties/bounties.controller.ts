@@ -2,62 +2,50 @@ import { Body, Controller, Get, Headers, Param, Post } from "@nestjs/common";
 
 import { AuthService } from "../auth/auth.service.js";
 import { BountiesService } from "./bounties.service.js";
-import { ContractsService } from "../contracts/contracts.service.js";
 
-@Controller("bounties")
+@Controller()
 export class BountiesController {
   constructor(
     private readonly authService: AuthService,
     private readonly bountiesService: BountiesService,
-    private readonly contractsService: ContractsService,
   ) {}
 
-  @Post()
-  async create(
-    @Headers("authorization") authorization: string | undefined,
-    @Body() body: { address: string; title: string; description: string; outOfScope: string; rewardWei: string; chainId: number },
-  ) {
-    const session = await this.authService.requireRole(authorization, ["company", "admin"]);
-    return this.bountiesService.create({ ...body, actorAddress: session.address });
+  @Get("config")
+  config() {
+    return this.bountiesService.config();
   }
 
-  @Get("deploy-spec")
-  async getDeploySpec(@Headers("authorization") authorization: string | undefined) {
-    await this.authService.requireRole(authorization, ["company", "admin"]);
-    return this.bountiesService.getDeploySpec();
+  @Get("bounties")
+  listOpen() {
+    return this.bountiesService.listOpen();
   }
 
-  @Get()
-  listAvailable() {
-    return this.bountiesService.listAvailable();
+  @Get("bounties/mine")
+  async listMine(@Headers("authorization") authorization?: string) {
+    const session = await this.authService.requireSession(authorization);
+    return this.bountiesService.listForCompany(session.address);
   }
 
-  @Get("mine")
-  async listMine(@Headers("authorization") authorization: string | undefined) {
-    const session = await this.authService.requireRole(authorization, ["company", "admin"]);
-    return this.bountiesService.listForActor(session.address);
+  @Post("bounties/drafts")
+  async createDraft(@Headers("authorization") authorization: string | undefined, @Body() body: Record<string, unknown>) {
+    const session = await this.authService.requireRole(authorization, ["company"]);
+    return this.bountiesService.createDraft(session, body ?? {});
   }
 
-  @Post(":address/sync")
-  async syncOne(
-    @Headers("authorization") authorization: string | undefined,
-    @Param("address") address: string,
-  ) {
-    await this.authService.requireRole(authorization, ["hunter", "company", "admin", "arbitrator"]);
-    return this.contractsService.syncBountyAddress(address.toLowerCase() as `0x${string}`);
+  @Get("bounties/:id")
+  getOne(@Param("id") id: string) {
+    return this.bountiesService.getOne(id);
   }
 
-  @Get(":address")
-  getOne(@Param("address") address: string) {
-    return this.bountiesService.getByAddress(address);
+  @Post("bounties/:id/fund")
+  async fund(@Headers("authorization") authorization: string | undefined, @Param("id") id: string, @Body() body: { amountWei?: unknown }) {
+    const session = await this.authService.requireSession(authorization);
+    return this.bountiesService.fundIntent(session, id, body?.amountWei);
   }
 
-  @Get(":address/reports")
-  async getReports(
-    @Headers("authorization") authorization: string | undefined,
-    @Param("address") address: string,
-  ) {
-    const session = await this.authService.requireRole(authorization, ["company", "admin"]);
-    return this.bountiesService.getReports(address, session);
+  @Post("bounties/:id/withdraw")
+  async withdraw(@Headers("authorization") authorization: string | undefined, @Param("id") id: string, @Body() body: { amountWei?: unknown }) {
+    const session = await this.authService.requireSession(authorization);
+    return this.bountiesService.withdrawEscrowIntent(session, id, body?.amountWei);
   }
 }

@@ -98,6 +98,7 @@ export async function writeContractAction(parameters: {
   args: readonly unknown[];
   account: `0x${string}`;
   gas?: bigint;
+  value?: bigint;
 }) {
   if (!window.ethereum) {
     throw new Error("No wallet provider found");
@@ -113,6 +114,7 @@ export async function writeContractAction(parameters: {
     from: parameters.account,
     to: parameters.address,
     data,
+    ...(parameters.value ? { value: `0x${parameters.value.toString(16)}` } : {}),
   };
 
   let estimatedGas: bigint | null = null;

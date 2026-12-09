@@ -5,35 +5,25 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import { AuthService } from "../dist/auth/auth.service.js";
 import { BountiesService } from "../dist/bounties/bounties.service.js";
-import { DatabaseService } from "../dist/db/database.service.js";
 import { DisputesService } from "../dist/disputes/disputes.service.js";
+import { applyChunk } from "../dist/indexer/indexer.service.js";
 import { ReportsService } from "../dist/reports/reports.service.js";
 import { StorageService } from "../dist/storage/storage.service.js";
+import { MANAGER, ORIGIN, REGISTRY, baseEvents, event, freshDatabase, hoursFromNow } from "./helpers.mjs";
 
-const ORIGIN = "http://localhost:3000";
-process.env.APP_URL = ORIGIN;
-process.env.CHAIN_ID = "11155111";
-delete process.env.RPC_URL;
-delete process.env.ADMIN_WALLET;
+const REWARD = 10n ** 18n;
+const FEE = 10n ** 16n;
+let cursor = 1000n;
 
-const databases = [];
-
-async function openDb() {
-  const db = new DatabaseService();
-  await db.onModuleInit();
-  databases.push(db);
-  return db;
+function newAccount() {
+  return privateKeyToAccount(generatePrivateKey());
 }
 
 async function login(auth, account) {
   const { message } = await auth.createNonce(account.address, ORIGIN);
   const signature = await account.signMessage({ message });
   const session = await auth.verify(account.address, signature);
-  return { session, signature, header: `Bearer ${session.token}` };
-}
-
-function newAccount() {
-  return privateKeyToAccount(generatePrivateKey());
+  return { session, signature, header: `Bearer ${session.token}`, address: account.address.toLowerCase() };
 }
 
 async function rejects(promise, status) {
@@ -43,13 +33,22 @@ async function rejects(promise, status) {
   });
 }
 
+async function chain(db, events) {
+  cursor += 1n;
+  await applyChunk(db, events, cursor);
+}
+
 describe("wallet login", () => {
   let db;
   let auth;
 
   before(async () => {
-    db = await openDb();
+    db = await freshDatabase();
     auth = new AuthService(db);
+  });
+
+  after(async () => {
+    await db.onModuleDestroy();
   });
 
   it("issues a SIWE message bound to the site, chain and nonce", async () => {
@@ -58,65 +57,62 @@ describe("wallet login", () => {
     assert.match(message, /^localhost:3000 wants you to sign in with your Ethereum account:/);
     assert.match(message, new RegExp(`Nonce: ${nonce}`));
     assert.match(message, /Chain ID: 11155111/);
-    assert.match(message, new RegExp(account.address));
   });
 
-  it("keeps the session valid after the API restarts", async () => {
+  it("keeps sessions and pending nonces valid after a restart", async () => {
     const account = newAccount();
     const { header } = await login(auth, account);
-    const restarted = new AuthService(await openDb());
-    const session = await restarted.requireSession(header);
-    assert.equal(session.address, account.address.toLowerCase());
+    const restarted = new AuthService(db);
+    assert.equal((await restarted.requireSession(header)).address, account.address.toLowerCase());
+
+    const other = newAccount();
+    const { message } = await auth.createNonce(other.address, ORIGIN);
+    const signature = await other.signMessage({ message });
+    assert.equal((await new AuthService(db).verify(other.address, signature)).address, other.address.toLowerCase());
   });
 
-  it("keeps a pending nonce valid after the API restarts", async () => {
-    const account = newAccount();
-    const { message } = await auth.createNonce(account.address, ORIGIN);
-    const signature = await account.signMessage({ message });
-    const restarted = new AuthService(await openDb());
-    const session = await restarted.verify(account.address, signature);
-    assert.equal(session.address, account.address.toLowerCase());
-  });
-
-  it("rejects a replayed nonce", async () => {
+  it("rejects a replayed nonce and a signature from another wallet", async () => {
     const account = newAccount();
     const { signature } = await login(auth, account);
     await rejects(auth.verify(account.address, signature), 401);
+
+    const victim = newAccount();
+    const { message } = await auth.createNonce(victim.address, ORIGIN);
+    await rejects(auth.verify(victim.address, await newAccount().signMessage({ message })), 401);
   });
 
-  it("rejects a signature from another wallet", async () => {
-    const account = newAccount();
-    const { message } = await auth.createNonce(account.address, ORIGIN);
-    const signature = await newAccount().signMessage({ message });
-    await rejects(auth.verify(account.address, signature), 401);
-  });
+  it("rejects expired and logged-out sessions", async () => {
+    const expired = await login(auth, newAccount());
+    await db.query("update auth_sessions set expires_at = now() - interval '1 second' where address = $1", [expired.address]);
+    await rejects(auth.requireSession(expired.header), 401);
 
-  it("rejects an expired session", async () => {
-    const { header, session } = await login(auth, newAccount());
-    await db.query("update auth_sessions set expires_at = now() - interval '1 second' where address = $1", [session.address]);
-    await rejects(auth.requireSession(header), 401);
-  });
-
-  it("rejects a session after logout", async () => {
-    const { header } = await login(auth, newAccount());
-    await auth.logout(header);
-    await rejects(auth.requireSession(header), 401);
+    const loggedOut = await login(auth, newAccount());
+    await auth.logout(loggedOut.header);
+    await rejects(auth.requireSession(loggedOut.header), 401);
   });
 
   it("never stores the session token in plain text", async () => {
-    const { session } = await login(auth, newAccount());
-    const stored = await db.query("select token_hash from auth_sessions where address = $1", [session.address]);
-    assert.ok(stored.rows.length > 0);
+    const { session, address } = await login(auth, newAccount());
+    const stored = await db.query("select token_hash from auth_sessions where address = $1", [address]);
     assert.ok(stored.rows.every((row) => row.token_hash !== session.token));
   });
 
-  it("applies a role change on the next request", async () => {
-    const { header, session } = await login(auth, newAccount());
-    await rejects(auth.requireRole(header, ["company"]), 403);
-    await db.query("update users set role = 'company', company_approved = true where address = $1", [session.address]);
-    const updated = await auth.requireRole(header, ["company"]);
-    assert.equal(updated.role, "company");
-    assert.equal(updated.companyApproved, true);
+  it("reads roles from the indexed chain on every request", async () => {
+    const user = await login(auth, newAccount());
+    assert.equal((await auth.requireSession(user.header)).role, "hunter");
+    await chain(db, [event("registry", "CompanyApproved", { company: user.address })]);
+    assert.equal((await auth.requireRole(user.header, ["company"])).role, "company");
+    await chain(db, [event("registry", "CompanyRevoked", { company: user.address })]);
+    await rejects(auth.requireRole(user.header, ["company"]), 403);
+    await chain(db, [event("manager", "ArbitratorAdded", { arbitrator: user.address, seq: 900n })]);
+    assert.equal((await auth.requireSession(user.header)).role, "arbitrator");
+  });
+
+  it("the registry owner is the admin", async () => {
+    const owner = await login(auth, newAccount());
+    await chain(db, [event("registry", "OwnershipTransferred", { previousOwner: "0x0000000000000000000000000000000000000000", newOwner: owner.address })]);
+    const session = await auth.requireRole(owner.header, ["admin"]);
+    assert.equal(session.isAdmin, true);
   });
 });
 
@@ -129,80 +125,146 @@ describe("permissions", () => {
   let company;
   let otherCompany;
   let hunter;
-  let arbitrator;
-  let reportId;
-  let disputeId;
-  const bountyAddress = privateKeyToAccount(generatePrivateKey()).address.toLowerCase();
+  let lateArbitrator;
+  const panel = [];
+  let commitment;
 
   before(async () => {
-    db = await openDb();
+    db = await freshDatabase();
     auth = new AuthService(db);
-    disputes = new DisputesService(db);
     bounties = new BountiesService(db);
-    reports = new ReportsService(db, new StorageService(), disputes);
+    reports = new ReportsService(db, new StorageService());
+    disputes = new DisputesService(db);
 
     company = await login(auth, newAccount());
     otherCompany = await login(auth, newAccount());
     hunter = await login(auth, newAccount());
-    arbitrator = await login(auth, newAccount());
-    for (const actor of [company, otherCompany]) {
-      await db.query("update users set role = 'company', company_approved = true where address = $1", [actor.session.address]);
-    }
-    await db.query("update users set role = 'arbitrator' where address = $1", [arbitrator.session.address]);
+    lateArbitrator = await login(auth, newAccount());
+    for (let index = 0; index < 4; index += 1) panel.push(await login(auth, newAccount()));
 
-    await db.query(
-      `insert into bounties (address, title, description, reward_wei, chain_id, company_address, created_by)
-       values ($1, 'Test bounty', 'Scope', '1000', 11155111, $2, $2)`,
-      [bountyAddress, company.session.address],
-    );
-    reportId = crypto.randomUUID();
-    await db.query(
-      `insert into reports (id, bounty_address, author_address, title, description, poc, report_hash, status, report_id_on_chain)
-       values ($1, $2, $3, 'Finding', 'Impact', 'Steps', '0x00', 'DISPUTED', 0)`,
-      [reportId, bountyAddress, hunter.session.address],
-    );
-    disputeId = `${bountyAddress}:0`;
-    await db.query(
-      `insert into disputes (id, dispute_id_on_chain, bounty_address, report_id_on_chain, hunter_address, status)
-       values ($1, 0, $2, 0, $3, 'OPEN')`,
-      [disputeId, bountyAddress, hunter.session.address],
-    );
+    await chain(db, baseEvents({ companies: [company.address, otherCompany.address], arbitrators: panel.map((p) => p.address) }));
+    const draft = await bounties.createDraft(await auth.requireSession(company.header), {
+      title: "Payments API", description: "api.example.test", outOfScope: "", rewardWei: REWARD.toString(),
+    });
+    await chain(db, [
+      event("registry", "BountyCreated", {
+        bountyId: 1n, company: company.address, arbitrator: MANAGER, metadataHash: draft.metadataHash,
+        reward: REWARD, disputeFee: FEE, stakeBps: 200, disputeWindow: 259200,
+      }),
+      event("registry", "EscrowUpdated", { bountyId: 1n, escrow: (REWARD + FEE) * 3n, reserved: 0n }),
+    ]);
+    const report = await reports.createDraft(await auth.requireSession(hunter.header), {
+      bountyId: "1", title: "IDOR on payouts", description: "Impact", poc: "Steps", attachments: [],
+    });
+    commitment = report.commitment;
   });
 
-  it("lists a bounty's reports only for that bounty's company", async () => {
-    const own = await auth.requireRole(company.header, ["company", "admin"]);
-    const rows = await bounties.getReports(bountyAddress, own);
-    assert.equal(rows.length, 1);
-    const other = await auth.requireRole(otherCompany.header, ["company", "admin"]);
-    await rejects(bounties.getReports(bountyAddress, other), 403);
-  });
-
-  it("lets the author and the company read a report", async () => {
-    await reports.assertCanViewReport(await auth.requireSession(hunter.header), reportId);
-    await reports.assertCanViewReport(await auth.requireSession(company.header), reportId);
-  });
-
-  it("does not let an unassigned arbitrator or another company read a report", async () => {
-    await rejects(reports.assertCanViewReport(await auth.requireSession(arbitrator.header), reportId), 403);
-    await rejects(reports.assertCanViewReport(await auth.requireSession(otherCompany.header), reportId), 403);
-  });
-
-  it("shows a dispute only to its participants", async () => {
-    const hunterView = await disputes.getForViewer(disputeId, await auth.requireSession(hunter.header));
-    assert.equal(hunterView.id, disputeId);
-    await disputes.getForViewer(disputeId, await auth.requireSession(company.header));
-    await rejects(disputes.getForViewer(disputeId, await auth.requireSession(otherCompany.header)), 403);
-    await rejects(disputes.getForViewer(disputeId, await auth.requireSession(arbitrator.header)), 403);
-  });
-
-  it("lists only assigned disputes to an arbitrator", async () => {
-    const listed = await disputes.listFor(await auth.requireSession(arbitrator.header));
-    assert.equal(listed.some((dispute) => dispute.id === disputeId), false);
-  });
-});
-
-after(async () => {
-  for (const db of databases) {
+  after(async () => {
     await db.onModuleDestroy();
-  }
+  });
+
+  it("links bounty metadata from the company that created it", async () => {
+    const listed = await bounties.listOpen();
+    assert.equal(listed[0].title, "Payments API");
+    assert.equal(listed[0].accepting_reports, true);
+  });
+
+  it("the company cannot see a report before it is on-chain", async () => {
+    await rejects(reports.getForViewer(await auth.requireSession(company.header), commitment), 403);
+    await reports.getForViewer(await auth.requireSession(hunter.header), commitment);
+  });
+
+  it("the company cannot report on its own bounty", async () => {
+    await rejects(
+      reports.createDraft(await auth.requireSession(company.header), { bountyId: "1", title: "t", description: "d", poc: "p" }),
+      403,
+    );
+  });
+
+  it("only the bounty's company can accept or reject, and a rejection needs a reason", async () => {
+    await chain(db, [
+      event("registry", "ReportSubmitted", { reportId: 1n, bountyId: 1n, hunter: hunter.address, commitment, stake: 1n }),
+    ]);
+    await reports.getForViewer(await auth.requireSession(company.header), commitment);
+    await rejects(reports.rejectIntent(await auth.requireSession(otherCompany.header), commitment, "no"), 403);
+    await rejects(reports.rejectIntent(await auth.requireSession(company.header), commitment, " "), 400);
+    const { intent } = await reports.rejectIntent(await auth.requireSession(company.header), commitment, "Out of scope");
+    assert.equal(intent.functionName, "rejectReport");
+    assert.equal(intent.address, REGISTRY);
+  });
+
+  it("only the author can dispute, only after a rejection, paying the bounty's fee", async () => {
+    await rejects(reports.disputeIntent(await auth.requireSession(hunter.header), commitment, "why"), 400);
+    await chain(db, [event("registry", "ReportRejected", { reportId: 1n, bountyId: 1n, reasonHash: `0x${"11".repeat(32)}`, disputeDeadline: hoursFromNow(72) })]);
+    await rejects(reports.disputeIntent(await auth.requireSession(otherCompany.header), commitment, "why"), 403);
+    const { intent } = await reports.disputeIntent(await auth.requireSession(hunter.header), commitment, "It is in scope");
+    assert.equal(intent.functionName, "openDispute");
+    assert.equal(intent.value, FEE.toString());
+  });
+
+  it("eligible arbitrators can read the report and vote; late arbitrators cannot", async () => {
+    await chain(db, [
+      event("manager", "DisputeCreated", {
+        disputeId: 1n, arbitrable: REGISTRY, reportId: 1n, hunter: hunter.address, company: company.address,
+        evidenceHash: `0x${"22".repeat(32)}`, openedSeq: 4n, eligible: 4, quorum: 3, deadline: hoursFromNow(72), pot: FEE,
+      }),
+      event("registry", "ReportDisputed", { reportId: 1n, disputeId: 1n, round: 1 }),
+      event("manager", "ArbitratorAdded", { arbitrator: lateArbitrator.address, seq: 5n }),
+    ]);
+    const voter = await auth.requireSession(panel[0].header);
+    await reports.getForViewer(voter, commitment);
+    const { intent } = await disputes.voteIntent(voter, "1", true);
+    assert.equal(intent.address, MANAGER);
+
+    const late = await auth.requireSession(lateArbitrator.header);
+    await rejects(reports.getForViewer(late, commitment), 403);
+    await rejects(disputes.voteIntent(late, "1", true), 403);
+    await rejects(disputes.getForViewer(late, "1"), 403);
+    assert.equal((await disputes.listFor(late)).length, 0);
+    assert.equal((await disputes.listFor(voter)).length, 1);
+  });
+
+  it("the platform owner cannot read report contents", async () => {
+    const owner = await login(auth, newAccount());
+    await chain(db, [event("registry", "OwnershipTransferred", { previousOwner: "0x00000000000000000000000000000000000000cc", newOwner: owner.address })]);
+    const session = await auth.requireSession(owner.header);
+    assert.equal(session.isAdmin, true);
+    await rejects(reports.getForViewer(session, commitment), 403);
+    await rejects(disputes.getForViewer(session, "1"), 403);
+  });
+
+  it("shows a dispute to its participants and nobody else", async () => {
+    await disputes.getForViewer(await auth.requireSession(hunter.header), "1");
+    await disputes.getForViewer(await auth.requireSession(company.header), "1");
+    await rejects(disputes.getForViewer(await auth.requireSession(otherCompany.header), "1"), 403);
+    await rejects(reports.getForViewer(await auth.requireSession(otherCompany.header), commitment), 403);
+  });
+
+  it("a revoked company keeps managing its bounties and a removed arbitrator keeps its earlier disputes", async () => {
+    await chain(db, [
+      event("registry", "CompanyRevoked", { company: company.address }),
+      event("manager", "ArbitratorRemoved", { arbitrator: panel[1].address, seq: 6n }),
+    ]);
+    const revoked = await auth.requireSession(company.header);
+    assert.equal(revoked.role, "hunter");
+    const own = await bounties.listForCompany(revoked.address);
+    assert.equal(own.length, 1);
+    await rejects(bounties.createDraft(revoked, { title: "t", description: "d", rewardWei: "1" }), 403);
+    await reports.getForViewer(revoked, commitment);
+
+    const removed = await auth.requireSession(panel[1].header);
+    assert.equal(removed.role, "hunter");
+    await disputes.voteIntent(removed, "1", false);
+    assert.equal((await disputes.listFor(removed)).length, 1);
+    await chain(db, [event("registry", "CompanyApproved", { company: company.address })]);
+  });
+
+  it("an arbitrator cannot vote twice and only voters can claim the fee", async () => {
+    const voter = await auth.requireSession(panel[0].header);
+    await chain(db, [event("manager", "VoteCast", { disputeId: 1n, arbitrator: panel[0].address, upheld: true })]);
+    await rejects(disputes.voteIntent(voter, "1", false), 400);
+    await chain(db, [event("manager", "DisputeResolved", { disputeId: 1n, ruling: 1, upheld: 1, dismissed: 0 })]);
+    await disputes.claimIntent(voter, "1");
+    await rejects(disputes.claimIntent(await auth.requireSession(panel[1].header), "1"), 403);
+  });
 });

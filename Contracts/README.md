@@ -1,27 +1,22 @@
 # Contracts
 
-Contratos del MVP local-first:
+- `BountyRegistry.sol`: guarda todos los bounties como structs, con el escrow, los reportes, aceptar y rechazar. Es el contrato *arbitrable*.
+- `DisputeManager.sol`: árbitros, disputas, votos y fees. Es el *arbitrator*.
+- `Arbitration.sol`: interfaces `IArbitrator` e `IArbitrable` y el enum `Ruling`, siguiendo el patrón de ERC-792.
+- `mocks/`: contratos que solo usan los tests.
 
-- `Bounty.sol`: escrow de recompensa fija, submit de hash, aceptacion/rechazo, FIFO y callback de disputa.
-- `DisputeContract.sol`: registro de arbitros, apertura de disputa, voto y finalizacion.
-- `MockDisputeContract.sol`: helper para tests.
+El porqué de cada regla está en [`../docs/DESIGN.md`](../docs/DESIGN.md) y el diagrama de estados en [`diagram.md`](diagram.md).
 
-## Scripts utiles
+## Scripts
 
 ```bash
-npm run test
-npm run node
-npm run bootstrap:local
+npm test                 # 39 tests: unitarios, integración, invariantes y regresiones de v1
+npm run node             # nodo local de Hardhat
+npm run deploy:local     # deploy + bootstrap contra el nodo local
+npm run deploy:sepolia   # deploy + bootstrap en Sepolia
+npm run export:abis      # compila y copia las ABIs a packages/shared/src/contracts-v2.ts
 ```
 
-`bootstrap:local` asume un nodo Hardhat en `localhost`, despliega `DisputeContract` y `Bounty`, registra 4 arbitros y fondea el pool arbitral.
+`deploy:*` lee `ARBITRATOR_ADDRESSES`, `COMPANY_ADDRESSES` y, si hace falta, `DISPUTE_FEE_ETH`, `VOTING_PERIOD_SECONDS`, `MIN_PANEL`, `STAKE_BPS` y `DISPUTE_WINDOW_SECONDS`.
 
-## Integracion con la plataforma
-
-Cambios relevantes para backend/frontend:
-
-- `IDisputeContract` y `IBountyResolution` separados en `contracts/interfaces/`.
-- `ReportDisputed` ahora emite `reportId`, `disputeId` y `hunter`.
-- El MVP mantiene solo dos resultados de arbitraje:
-  - `UPHELD`
-  - `DISMISSED`
+Después de cambiar un contrato hay que correr `npm run export:abis`, para que la API y la web usen la ABI nueva.
