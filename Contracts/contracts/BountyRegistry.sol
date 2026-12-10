@@ -32,6 +32,7 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
         uint96 disputeFee;
         uint256 escrow;
         uint256 reserved;
+        uint32 responseWindow;
     }
 
     struct Report {
@@ -43,6 +44,7 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
         uint96 stake;
         uint256 disputeId;
         bytes32 commitment;
+        uint64 responseDeadline;
     }
 
     uint8 public constant MAX_ROUNDS = 2;
@@ -50,6 +52,8 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
     uint16 public constant MAX_STAKE_BPS = 1000;
     uint32 public constant MIN_DISPUTE_WINDOW = 60;
     uint32 public constant MAX_DISPUTE_WINDOW = 30 days;
+    uint32 public constant MIN_RESPONSE_WINDOW = 60;
+    uint32 public constant MAX_RESPONSE_WINDOW = 30 days;
 
     uint8 public constant CREDIT_REWARD = 1;
     uint8 public constant CREDIT_STAKE_REFUND = 2;
@@ -57,7 +61,9 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
 
     Params public params;
     address public currentArbitrator;
-    uint256 public burned;
+    /// Stakes of rejections that became final. They don't go to the company (it would profit from
+    /// rejecting) nor to the arbitrators (they would profit from dismissing); the owner collects them.
+    uint256 public treasury;
 
     mapping(address => bool) public isApprovedCompany;
     mapping(uint256 => Bounty) public bounties;
@@ -79,18 +85,24 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
         uint96 reward,
         uint96 disputeFee,
         uint16 stakeBps,
-        uint32 disputeWindow
+        uint32 disputeWindow,
+        uint32 responseWindow
     );
     event EscrowUpdated(uint256 indexed bountyId, uint256 escrow, uint256 reserved);
     event ReportSubmitted(
-        uint256 indexed reportId, uint256 indexed bountyId, address indexed hunter, bytes32 commitment, uint96 stake
+        uint256 indexed reportId,
+        uint256 indexed bountyId,
+        address indexed hunter,
+        bytes32 commitment,
+        uint96 stake,
+        uint64 responseDeadline
     );
     event ReportAccepted(uint256 indexed reportId, uint256 indexed bountyId, address indexed hunter, uint256 amount);
     event ReportRejected(
         uint256 indexed reportId, uint256 indexed bountyId, bytes32 reasonHash, uint64 disputeDeadline
     );
     event ReportDisputed(uint256 indexed reportId, uint256 indexed disputeId, uint8 round);
-    event RejectionFinalized(uint256 indexed reportId, uint256 stakeBurned);
+    event RejectionFinalized(uint256 indexed reportId, uint256 stakeToTreasury);
     event Ruled(
         uint256 indexed reportId,
         uint256 indexed disputeId,
@@ -100,6 +112,7 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
     );
     event Credited(address indexed account, uint256 amount, uint8 reason);
     event Withdrawn(address indexed account, uint256 amount);
+    event TreasuryWithdrawn(address indexed to, uint256 amount);
 
     error NotApprovedCompany();
     error NotCompany();
@@ -131,6 +144,15 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
         _setArbitrator(arbitrator);
     }
 
+    function withdrawTreasury(address to, uint256 amount) external onlyOwner nonReentrant {
+        if (to == address(0)) revert InvalidParams();
+        if (amount == 0 || amount > treasury) revert InvalidAmount();
+        treasury -= amount;
+        (bool ok,) = payable(to).call{value: amount}("");
+        if (!ok) revert TransferFailed();
+        emit TreasuryWithdrawn(to, amount);
+    }
+
     function approveCompany(address company) external onlyOwner {
         isApprovedCompany[company] = true;
         emit CompanyApproved(company);
@@ -156,9 +178,18 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
         return b.escrow - b.reserved;
     }
 
-    function createBounty(uint96 reward, bytes32 metadataHash) external payable returns (uint256 bountyId) {
+    function commitmentOf(uint256 bountyId, address hunter, bytes32 contentHash) public view returns (bytes32) {
+        return keccak256(abi.encode(block.chainid, address(this), bountyId, hunter, contentHash));
+    }
+
+    function createBounty(uint96 reward, uint32 responseWindow, bytes32 metadataHash)
+        external
+        payable
+        returns (uint256 bountyId)
+    {
         if (!isApprovedCompany[msg.sender]) revert NotApprovedCompany();
         if (reward == 0) revert InvalidAmount();
+        if (responseWindow < MIN_RESPONSE_WINDOW || responseWindow > MAX_RESPONSE_WINDOW) revert InvalidParams();
         address arbitrator = currentArbitrator;
         uint96 fee = IArbitrator(arbitrator).disputeFee();
         if (msg.value < uint256(reward) + fee) revert InvalidAmount();
@@ -173,10 +204,13 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
             reward: reward,
             disputeFee: fee,
             escrow: msg.value,
-            reserved: 0
+            reserved: 0,
+            responseWindow: responseWindow
         });
 
-        emit BountyCreated(bountyId, msg.sender, arbitrator, metadataHash, reward, fee, p.stakeBps, p.disputeWindow);
+        emit BountyCreated(
+            bountyId, msg.sender, arbitrator, metadataHash, reward, fee, p.stakeBps, p.disputeWindow, responseWindow
+        );
         emit EscrowUpdated(bountyId, msg.value, 0);
     }
 
@@ -196,11 +230,15 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
         emit EscrowUpdated(bountyId, b.escrow, b.reserved);
     }
 
-    function submitReport(uint256 bountyId, bytes32 commitment) external payable returns (uint256 reportId) {
+    /// @dev The commitment is derived from msg.sender, so copying someone else's pending
+    /// transaction (front-running) produces a different commitment that matches no report content.
+    function submitReport(uint256 bountyId, bytes32 contentHash) external payable returns (uint256 reportId) {
         Bounty storage b = bounties[bountyId];
         if (b.company == address(0)) revert UnknownBounty();
         if (msg.sender == b.company) revert NotHunter();
-        if (commitment == bytes32(0) || usedCommitment[commitment]) revert CommitmentUsed();
+        if (contentHash == bytes32(0)) revert InvalidParams();
+        bytes32 commitment = commitmentOf(bountyId, msg.sender, contentHash);
+        if (usedCommitment[commitment]) revert CommitmentUsed();
         if (msg.value != stakeOf(bountyId)) revert InvalidAmount();
         uint256 claim = claimOf(bountyId);
         if (b.escrow - b.reserved < claim) revert InsufficientFreeEscrow();
@@ -208,6 +246,7 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
         usedCommitment[commitment] = true;
         b.reserved += claim;
         reportId = ++reportCount;
+        uint64 responseDeadline = uint64(block.timestamp) + b.responseWindow;
         reports[reportId] = Report({
             bountyId: bountyId,
             hunter: msg.sender,
@@ -216,10 +255,11 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
             rejectedAt: 0,
             stake: uint96(msg.value),
             disputeId: 0,
-            commitment: commitment
+            commitment: commitment,
+            responseDeadline: responseDeadline
         });
 
-        emit ReportSubmitted(reportId, bountyId, msg.sender, commitment, uint96(msg.value));
+        emit ReportSubmitted(reportId, bountyId, msg.sender, commitment, uint96(msg.value), responseDeadline);
         emit EscrowUpdated(bountyId, b.escrow, b.reserved);
     }
 
@@ -251,7 +291,10 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
     function openDispute(uint256 reportId, bytes32 evidenceHash) external payable nonReentrant {
         Report storage r = _report(reportId);
         if (msg.sender != r.hunter) revert NotHunter();
-        if (r.status != ReportStatus.REJECTED) revert WrongStatus();
+        // A rejected report can be disputed, and so can a pending one the company left
+        // unanswered past the bounty's response deadline.
+        bool unanswered = r.status == ReportStatus.PENDING && block.timestamp > r.responseDeadline;
+        if (r.status != ReportStatus.REJECTED && !unanswered) revert WrongStatus();
         if (r.rounds >= MAX_ROUNDS) revert NoRoundsLeft();
         Bounty storage b = bounties[r.bountyId];
         if (msg.value != b.disputeFee) revert InvalidAmount();
@@ -274,7 +317,7 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
 
         r.status = ReportStatus.REJECTION_FINAL;
         b.reserved -= claimOf(r.bountyId);
-        burned += r.stake;
+        treasury += r.stake;
 
         emit RejectionFinalized(reportId, r.stake);
         emit EscrowUpdated(r.bountyId, b.escrow, b.reserved);
@@ -299,7 +342,7 @@ contract BountyRegistry is IArbitrable, Ownable2Step, ReentrancyGuard {
         } else if (ruling == Ruling.DISMISSED) {
             r.status = ReportStatus.REJECTION_FINAL;
             b.reserved -= claim;
-            burned += r.stake;
+            treasury += r.stake;
         } else if (ruling == Ruling.NO_QUORUM) {
             if (r.rounds < MAX_ROUNDS) {
                 r.status = ReportStatus.REJECTED;

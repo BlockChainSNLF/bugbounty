@@ -18,7 +18,7 @@ const STAKE = ((REWARD + FEE) * 200n) / 10000n;
 
 const PROJECTION_TABLES = [
   "contract_owners", "registry_params", "manager_params", "companies", "arbitrators",
-  "bounties", "reports", "disputes", "dispute_votes", "credits",
+  "bounties", "reports", "disputes", "dispute_votes", "credits", "treasury",
 ];
 
 function scenario() {
@@ -26,10 +26,10 @@ function scenario() {
     ...baseEvents({ companies: [COMPANY], arbitrators: ARBITRATORS }),
     event("registry", "BountyCreated", {
       bountyId: 1n, company: COMPANY, arbitrator: MANAGER, metadataHash: `0x${"11".repeat(32)}`,
-      reward: REWARD, disputeFee: FEE, stakeBps: 200, disputeWindow: 259200,
+      reward: REWARD, disputeFee: FEE, stakeBps: 200, disputeWindow: 259200, responseWindow: 604800,
     }),
     event("registry", "EscrowUpdated", { bountyId: 1n, escrow: (REWARD + FEE) * 2n, reserved: 0n }),
-    event("registry", "ReportSubmitted", { reportId: 1n, bountyId: 1n, hunter: HUNTER, commitment: COMMITMENT, stake: STAKE }),
+    event("registry", "ReportSubmitted", { reportId: 1n, bountyId: 1n, hunter: HUNTER, commitment: COMMITMENT, stake: STAKE, responseDeadline: 4102444800n }),
     event("registry", "EscrowUpdated", { bountyId: 1n, escrow: (REWARD + FEE) * 2n, reserved: REWARD + FEE }),
     event("registry", "ReportRejected", { reportId: 1n, bountyId: 1n, reasonHash: `0x${"22".repeat(32)}`, disputeDeadline: hoursFromNow(72) }),
     event("manager", "DisputeCreated", {
@@ -123,5 +123,35 @@ describe("indexer", () => {
     await assert.rejects(applyChunk(db, [unknown], firstBlock + 10n), /No projection/);
     const state = await db.query("select last_block::text from indexer_state");
     assert.equal(state.rows[0].last_block, (firstBlock + 3n).toString());
+  });
+});
+
+describe("treasury", () => {
+  let db;
+
+  before(async () => {
+    db = await freshDatabase();
+  });
+
+  after(async () => {
+    await db.onModuleDestroy();
+  });
+
+  it("collects stakes from final rejections and dismissed disputes, minus withdrawals", async () => {
+    const second = `0x${"cd".repeat(32)}`;
+    await applyChunk(db, [
+      ...baseEvents({ companies: [COMPANY], arbitrators: ARBITRATORS }),
+      event("registry", "BountyCreated", {
+        bountyId: 1n, company: COMPANY, arbitrator: MANAGER, metadataHash: `0x${"11".repeat(32)}`,
+        reward: REWARD, disputeFee: FEE, stakeBps: 200, disputeWindow: 259200, responseWindow: 604800,
+      }),
+      event("registry", "ReportSubmitted", { reportId: 1n, bountyId: 1n, hunter: HUNTER, commitment: COMMITMENT, stake: STAKE, responseDeadline: 4102444800n }),
+      event("registry", "ReportSubmitted", { reportId: 2n, bountyId: 1n, hunter: HUNTER, commitment: second, stake: STAKE, responseDeadline: 4102444800n }),
+      event("registry", "RejectionFinalized", { reportId: 1n, stakeToTreasury: STAKE }),
+      event("registry", "Ruled", { reportId: 2n, disputeId: 1n, ruling: 2, newStatus: 5, newDisputeDeadline: 0n }),
+      event("registry", "TreasuryWithdrawn", { to: COMPANY, amount: STAKE / 2n }),
+    ], 300n);
+    const treasury = await db.query("select amount::text as amount from treasury where id = 1");
+    assert.equal(treasury.rows[0].amount, (STAKE * 2n - STAKE / 2n).toString());
   });
 });

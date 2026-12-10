@@ -8,7 +8,7 @@ import { explorerTxUrl, shortHash } from "../lib/explorer";
 import type { Intent } from "../lib/intents";
 import { getStoredSession, SESSION_EVENT } from "../lib/session";
 import { AddressDisplay } from "./address-display";
-import { StatusPill, formatDate, useIntentRunner } from "./ui";
+import { StatusPill, formatDate, isPast, useIntentRunner } from "./ui";
 
 type ReportFile = { id: string; file_name: string; mime_type: string; sha256: string };
 
@@ -38,6 +38,7 @@ type ReportDetailData = {
   rounds: number | null;
   report_id: string | null;
   dispute_deadline: string | null;
+  response_deadline: string | null;
   tx_hash: string | null;
   dispute_fee: string;
   files: ReportFile[];
@@ -156,6 +157,12 @@ export function ReportDetail({ id }: { id: string }) {
           {report.status === "REJECTED" && report.dispute_deadline ? (
             <div><strong>Dispute window</strong><span>until {formatDate(report.dispute_deadline)}</span></div>
           ) : null}
+          {report.status === "PENDING" && report.response_deadline ? (
+            <div>
+              <strong>Company must answer by</strong>
+              <span>{formatDate(report.response_deadline)}{isPast(report.response_deadline) ? " · overdue, the hunter can dispute" : ""}</span>
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -242,7 +249,7 @@ export function ReportDetail({ id }: { id: string }) {
         <div className="panel">
           <h3>Dispute window closed</h3>
           <p className="muted" style={{ margin: "8px 0 16px", fontSize: 14 }}>
-            Anyone can make the rejection final now. That releases the reserved escrow and burns the hunter's stake.
+            Anyone can make the rejection final now. That releases the reserved escrow and sends the hunter's stake to the platform treasury.
           </p>
           <button style={{ width: "auto" }} type="button" disabled={pending !== null} onClick={async () => {
             const ok = await run("finalize", "Finalizing…", () => api<{ intent: Intent }>(`/reports/${id}/finalize`, { method: "POST" }), "Rejection finalized.");

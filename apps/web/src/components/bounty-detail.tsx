@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { explorerTxUrl, shortHash } from "../lib/explorer";
 import { AddressDisplay } from "./address-display";
-import { eth } from "./ui";
+import { eth, formatDuration } from "./ui";
 
 type Bounty = {
   bounty_id: string;
@@ -22,6 +22,7 @@ type Bounty = {
   accepting_reports: boolean;
   report_count: number;
   dispute_window: number;
+  response_window: number;
   created_tx: string;
 };
 
@@ -60,6 +61,7 @@ export function BountyDetail({ id }: { id: string }) {
           <div><strong>Free escrow</strong><span>{eth(bounty.free_escrow)}</span></div>
           <div><strong>Stake to report</strong><span>{eth(bounty.stake)}</span></div>
           <div><strong>Dispute fee</strong><span>{eth(bounty.dispute_fee)}</span></div>
+          <div><strong>Company answers within</strong><span>{formatDuration(bounty.response_window)}</span></div>
           <div><strong>Reports so far</strong><span>{bounty.report_count}</span></div>
           <div><strong>Created in</strong><a className="tx-link" href={explorerTxUrl(bounty.created_tx)} target="_blank" rel="noopener noreferrer">{shortHash(bounty.created_tx)} ↗</a></div>
         </div>

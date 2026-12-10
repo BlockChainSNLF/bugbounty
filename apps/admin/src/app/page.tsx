@@ -18,6 +18,7 @@ type Overview = {
   arbitrators: Array<{ address: string; active: boolean; since_seq: string; alias: string | null }>;
   bounties: Array<{ bounty_id: string; title: string; reward: string; escrow: string; company: string; report_count: number }>;
   disputes: Array<{ dispute_id: string; ruling: string; upheld: number; dismissed: number; quorum: number; bounty_title: string; hunter: string }>;
+  treasury: string;
 };
 
 type IndexerStatus = { lastBlock: number | null; head: number | null; status: string; error: string | null };
@@ -239,6 +240,49 @@ function ParamsPanel({ onDone }: { onDone(): void }) {
   );
 }
 
+function TreasuryPanel({ amount, owner, onDone }: { amount: string | null; owner: string; onDone(): void }) {
+  const [to, setTo] = useState(owner);
+  const [eth, setEth] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const held = amount ? BigInt(amount) : 0n;
+
+  return (
+    <form className="panel" onSubmit={async (event) => {
+      event.preventDefault();
+      try {
+        setSubmitting(true);
+        setError(null);
+        setResult(null);
+        const amountWei = eth.trim() ? parseEther(eth.trim()) : held;
+        const { intent } = await api<{ intent: Intent }>("/admin/treasury/withdraw", {
+          method: "POST",
+          body: JSON.stringify({ to: to.trim(), amountWei: amountWei.toString() }),
+        });
+        await sendIntent(intent, owner);
+        setResult("Done. The ETH was sent.");
+        setEth("");
+        onDone();
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message.split("\n")[0] : "The transaction failed");
+      } finally {
+        setSubmitting(false);
+      }
+    }}>
+      <div className="form-header">
+        <span className="eyebrow">Stakes from final rejections</span>
+        <h2>Treasury · {formatEther(held)} ETH</h2>
+      </div>
+      <label><span>Send to</span><input value={to} onChange={(event) => setTo(event.target.value)} placeholder="0x..." /></label>
+      <label><span>Amount, ETH (empty = everything)</span><input inputMode="decimal" value={eth} onChange={(event) => setEth(event.target.value)} /></label>
+      <button disabled={submitting || held === 0n || !to.trim()} type="submit">{submitting ? "Withdrawing…" : "Withdraw"}</button>
+      {result ? <p style={{ color: "var(--success)" }}>{result}</p> : null}
+      {error ? <p className="danger">{error}</p> : null}
+    </form>
+  );
+}
+
 function IndexerPanel() {
   const [status, setStatus] = useState<IndexerStatus | null>(null);
   useEffect(() => {
@@ -385,6 +429,9 @@ export default function AdminPage() {
       </section>
       <section style={{ marginBottom: 18 }}>
         <ParamsPanel onDone={refresh} />
+      </section>
+      <section style={{ marginBottom: 18 }}>
+        <TreasuryPanel amount={overview?.treasury ?? null} owner={session.address} onDone={refresh} />
       </section>
       <section className="dashboard-grid">
         <DataPanel title="Companies" eyebrow="Approved on-chain">

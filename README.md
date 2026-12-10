@@ -13,9 +13,9 @@ Plataforma de bug bounty sobre Sepolia. Las empresas publican bounties con la re
 
 ## Cómo funciona
 
-1. La empresa publica un bounty. La API guarda el título y el alcance, y devuelve el hash que va on-chain. La empresa firma `createBounty` y bloquea la recompensa más una fee de disputa.
-2. El hunter escribe el reporte. La API guarda el contenido y los adjuntos y calcula un `commitment`. El hunter firma `submitReport` con un stake chico.
-3. La empresa acepta, y el hunter cobra recompensa más stake, o rechaza con un motivo.
+1. La empresa publica un bounty. La API guarda el título y el alcance, y devuelve el hash que va on-chain. La empresa elige un plazo de respuesta, firma `createBounty` y bloquea la recompensa más una fee de disputa.
+2. El hunter escribe el reporte. La API guarda el contenido y los adjuntos y devuelve su hash. El hunter firma `submitReport` con un stake chico y el contrato arma el `commitment` con la dirección del hunter.
+3. La empresa acepta, y el hunter cobra recompensa más stake, o rechaza con un motivo. Si no contesta dentro del plazo, el hunter puede disputar directamente.
 4. Si la rechaza, el hunter puede abrir una disputa pagando la fee. Votan todos los árbitros que eran elegibles cuando se abrió la disputa.
 5. El indexador lee los eventos de los dos contratos y los guarda en Postgres. La API y la web leen solo de la base.
 

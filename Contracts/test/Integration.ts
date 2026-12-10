@@ -10,6 +10,7 @@ const CLAIM = REWARD + FEE;
 const STAKE_BPS = 200;
 const STAKE = (CLAIM * BigInt(STAKE_BPS)) / 10_000n;
 const WINDOW = 3 * 24 * 60 * 60;
+const RESPONSE = 7 * 24 * 60 * 60;
 const VOTING = 3 * 24 * 60 * 60;
 
 const Status = { PENDING: 1, ACCEPTED: 2, REJECTED: 3, DISPUTED: 4, REJECTION_FINAL: 5, NO_DECISION: 6 };
@@ -33,7 +34,7 @@ describe("BountyRegistry + DisputeManager", async function () {
       await manager.write.addArbitrator([arbitrator.account.address]);
     }
     await registry.write.approveCompany([company.account.address]);
-    await registry.write.createBounty([REWARD, zeroHash], { account: company.account, value: CLAIM * 2n });
+    await registry.write.createBounty([REWARD, RESPONSE, zeroHash], { account: company.account, value: CLAIM * 2n });
     return { manager, registry };
   }
 
@@ -85,7 +86,7 @@ describe("BountyRegistry + DisputeManager", async function () {
     }
     await manager.write.resolve([disputeId]);
     assert.equal(await status(registry, reportId), Status.REJECTION_FINAL);
-    assert.equal(await registry.read.burned(), STAKE);
+    assert.equal(await registry.read.treasury(), STAKE);
     assert.equal(await registry.read.freeEscrow([1n]), CLAIM * 2n);
   });
 
