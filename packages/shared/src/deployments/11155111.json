@@ -1,10 +1,10 @@
 {
   "chainId": 11155111,
   "network": "sepolia",
-  "registry": "0x2e3ae789c8644eae3b7c60c606c35d48bbdefebc",
-  "disputeManager": "0x41ddfcaef92fc754cc26643857962999c392d548",
+  "registry": "0x4104ec2d413db6593666235bfe66cb9b47f5466b",
+  "disputeManager": "0x04aa731030a4c8fe68cb5a766203cea37e20627b",
   "owner": "0x0570307608447886c3829bad8e1de7b4e2061e09",
-  "startBlock": 12298980,
+  "startBlock": 12306985,
   "params": {
     "disputeFee": "10000000000000000",
     "votingPeriod": 259200,
