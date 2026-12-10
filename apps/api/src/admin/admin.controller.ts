@@ -46,6 +46,12 @@ export class AdminController {
     return this.adminService.managerParamsIntent(body ?? {});
   }
 
+  @Post("treasury/withdraw")
+  async withdrawTreasury(@Headers("authorization") authorization: string | undefined, @Body() body: Record<string, unknown>) {
+    await this.authService.requireRole(authorization, ["admin"]);
+    return this.adminService.treasuryWithdrawIntent(body ?? {});
+  }
+
   @Delete("arbitrators/:address")
   async removeArbitrator(@Headers("authorization") authorization: string | undefined, @Param("address") address: string) {
     await this.authService.requireRole(authorization, ["admin"]);

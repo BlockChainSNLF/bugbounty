@@ -283,4 +283,16 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    id: "003_response_deadline_and_treasury",
+    sql: `
+      alter table bounties add column response_window integer not null default 0;
+      alter table reports add column response_deadline timestamptz;
+
+      create table treasury (
+        id integer primary key default 1 check (id = 1),
+        amount numeric not null default 0
+      );
+    `,
+  },
 ];

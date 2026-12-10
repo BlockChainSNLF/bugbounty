@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { network } from "hardhat";
-import { keccak256, parseEther, toHex, zeroHash } from "viem";
+import { encodeAbiParameters, keccak256, parseEther, toHex, zeroHash } from "viem";
 
 const FEE = parseEther("0.01");
 const REWARD = parseEther("1");
@@ -10,6 +10,7 @@ const CLAIM = REWARD + FEE;
 const STAKE_BPS = 200;
 const STAKE = (CLAIM * BigInt(STAKE_BPS)) / 10_000n;
 const WINDOW = 3 * 24 * 60 * 60;
+const RESPONSE = 7 * 24 * 60 * 60;
 
 const Status = { NONE: 0, PENDING: 1, ACCEPTED: 2, REJECTED: 3, DISPUTED: 4, REJECTION_FINAL: 5, NO_DECISION: 6 };
 const Ruling = { NONE: 0, UPHELD: 1, DISMISSED: 2, NO_QUORUM: 3 };
@@ -35,12 +36,12 @@ describe("BountyRegistry", async function () {
 
   async function withBounty(escrow = CLAIM * 3n) {
     const system = await deploy();
-    await system.registry.write.createBounty([REWARD, zeroHash], { account: company.account, value: escrow });
+    await system.registry.write.createBounty([REWARD, RESPONSE, zeroHash], { account: company.account, value: escrow });
     return { ...system, bountyId: 1n };
   }
 
-  async function submit(registry: any, bountyId: bigint, from = hunter) {
-    await registry.write.submitReport([bountyId, commitment()], { account: from.account, value: STAKE });
+  async function submit(registry: any, bountyId: bigint, from = hunter, contentHash = commitment()) {
+    await registry.write.submitReport([bountyId, contentHash], { account: from.account, value: STAKE });
     return await registry.read.reportCount();
   }
 
@@ -51,7 +52,7 @@ describe("BountyRegistry", async function () {
 
   async function assertSolvent(registry: any, accounts: `0x${string}`[] = [company.account.address, hunter.account.address, hunter2.account.address]) {
     const balance = await publicClient.getBalance({ address: registry.address });
-    let expected = await registry.read.burned();
+    let expected = await registry.read.treasury();
     const bountyCount = await registry.read.bountyCount();
     for (let id = 1n; id <= bountyCount; id += 1n) {
       const bounty = await registry.read.bounties([id]);
@@ -68,7 +69,7 @@ describe("BountyRegistry", async function () {
     for (const account of accounts) {
       expected += await registry.read.credits([account]);
     }
-    assert.equal(balance, expected, "registry balance must equal escrow + live stakes + credits + burned");
+    assert.equal(balance, expected, "registry balance must equal escrow + live stakes + credits + treasury");
     for (let id = 1n; id <= bountyCount; id += 1n) {
       const bounty = await registry.read.bounties([id]);
       assert.ok(bounty[7] <= bounty[6], "reserved must never exceed escrow");
@@ -125,13 +126,40 @@ describe("BountyRegistry", async function () {
 
   it("R5: a commitment can only be used once", async function () {
     const { registry, bountyId } = await withBounty();
-    const used = commitment();
-    await registry.write.submitReport([bountyId, used], { account: hunter.account, value: STAKE });
+    const contentHash = commitment();
+    await registry.write.submitReport([bountyId, contentHash], { account: hunter.account, value: STAKE });
     await viem.assertions.revertWithCustomError(
-      registry.write.submitReport([bountyId, used], { account: hunter2.account, value: STAKE }),
+      registry.write.submitReport([bountyId, contentHash], { account: hunter.account, value: STAKE }),
       registry,
       "CommitmentUsed",
     );
+    await viem.assertions.revertWithCustomError(
+      registry.write.submitReport([bountyId, zeroHash], { account: hunter.account, value: STAKE }),
+      registry,
+      "InvalidParams",
+    );
+  });
+
+  it("R5b: copying a pending submitReport (front-running) does not steal the report", async function () {
+    const { registry, bountyId } = await withBounty();
+    const contentHash = commitment();
+    const chainId = BigInt(await publicClient.getChainId());
+    const expected = (author: `0x${string}`) => keccak256(encodeAbiParameters(
+      [{ type: "uint256" }, { type: "address" }, { type: "uint256" }, { type: "address" }, { type: "bytes32" }],
+      [chainId, registry.address, bountyId, author, contentHash],
+    ));
+
+    // The attacker sends the victim's exact calldata first.
+    const stolen = await submit(registry, bountyId, hunter2, contentHash);
+    // The victim's transaction still lands, under the victim's own commitment.
+    const real = await submit(registry, bountyId, hunter, contentHash);
+
+    const stolenReport = await registry.read.reports([stolen]);
+    const realReport = await registry.read.reports([real]);
+    assert.equal(stolenReport[7], expected(hunter2.account.address));
+    assert.equal(realReport[7], expected(hunter.account.address));
+    assert.notEqual(stolenReport[7], realReport[7], "the attacker's commitment must not match the victim's report content");
+    assert.equal(await registry.read.commitmentOf([bountyId, hunter.account.address, contentHash]), realReport[7]);
   });
 
   it("R6: the company cannot report on its own bounty", async function () {
@@ -166,7 +194,7 @@ describe("BountyRegistry", async function () {
     await arbitrator.write.setAvailable([true]);
     await registry.write.finalizeRejection([reportId], { account: outsider.account });
     assert.equal(await reportStatus(registry, reportId), Status.REJECTION_FINAL);
-    assert.equal(await registry.read.burned(), STAKE);
+    assert.equal(await registry.read.treasury(), STAKE);
     await assertSolvent(registry);
   });
 
@@ -186,7 +214,7 @@ describe("BountyRegistry", async function () {
     await registry.write.openDispute([dismissed, zeroHash], { account: hunter2.account, value: FEE });
     await arbitrator.write.giveRuling([registry.address, 2n, dismissed, Ruling.DISMISSED]);
     assert.equal(await reportStatus(registry, dismissed), Status.REJECTION_FINAL);
-    assert.equal(await registry.read.burned(), STAKE);
+    assert.equal(await registry.read.treasury(), STAKE);
     await assertSolvent(registry);
 
     const noQuorum = await submit(registry, bountyId, hunter2);
@@ -255,9 +283,9 @@ describe("BountyRegistry", async function () {
       "OwnableUnauthorizedAccount",
     );
 
-    await registry.write.createBounty([REWARD, zeroHash], { account: company.account, value: CLAIM });
+    await registry.write.createBounty([REWARD, RESPONSE, zeroHash], { account: company.account, value: CLAIM });
     await registry.write.setParams([500, 3600]);
-    await registry.write.createBounty([REWARD, zeroHash], { account: company.account, value: CLAIM });
+    await registry.write.createBounty([REWARD, RESPONSE, zeroHash], { account: company.account, value: CLAIM });
     const first = await registry.read.bounties([1n]);
     const second = await registry.read.bounties([2n]);
     assert.equal(first[2], STAKE_BPS);
@@ -270,7 +298,7 @@ describe("BountyRegistry", async function () {
     const { registry, arbitrator, bountyId } = await withBounty();
     const replacement = await viem.deployContract("MockArbitrator", [FEE * 2n]);
     await registry.write.setArbitrator([replacement.address]);
-    await registry.write.createBounty([REWARD, zeroHash], { account: company.account, value: REWARD + FEE * 2n });
+    await registry.write.createBounty([REWARD, RESPONSE, zeroHash], { account: company.account, value: REWARD + FEE * 2n });
     const old = await registry.read.bounties([bountyId]);
     const fresh = await registry.read.bounties([2n]);
     assert.equal(old[1].toLowerCase(), arbitrator.address.toLowerCase());
@@ -310,13 +338,13 @@ describe("BountyRegistry", async function () {
   it("only approved companies can create bounties", async function () {
     const { registry } = await deploy();
     await viem.assertions.revertWithCustomError(
-      registry.write.createBounty([REWARD, zeroHash], { account: outsider.account, value: CLAIM }),
+      registry.write.createBounty([REWARD, RESPONSE, zeroHash], { account: outsider.account, value: CLAIM }),
       registry,
       "NotApprovedCompany",
     );
     await registry.write.revokeCompany([company.account.address]);
     await viem.assertions.revertWithCustomError(
-      registry.write.createBounty([REWARD, zeroHash], { account: company.account, value: CLAIM }),
+      registry.write.createBounty([REWARD, RESPONSE, zeroHash], { account: company.account, value: CLAIM }),
       registry,
       "NotApprovedCompany",
     );
@@ -375,5 +403,78 @@ describe("BountyRegistry", async function () {
       await submit(registry, bountyId, index % 2 === 0 ? hunter : hunter2);
     }
     assert.equal(await registry.read.reportCount(), 256n);
+  });
+
+  it("R14: the company chooses a bounded response window per bounty", async function () {
+    const { registry } = await deploy();
+    for (const bad of [59, 30 * 24 * 60 * 60 + 1]) {
+      await viem.assertions.revertWithCustomError(
+        registry.write.createBounty([REWARD, bad, zeroHash], { account: company.account, value: CLAIM }),
+        registry,
+        "InvalidParams",
+      );
+    }
+    await registry.write.createBounty([REWARD, 3600, zeroHash], { account: company.account, value: CLAIM });
+    const bounty = await registry.read.bounties([1n]);
+    assert.equal(bounty[8], 3600);
+  });
+
+  it("R15: an unanswered report can be disputed only after the response deadline", async function () {
+    const { registry, bountyId } = await withBounty();
+    const reportId = await submit(registry, bountyId);
+    const report = await registry.read.reports([reportId]);
+    const block = await publicClient.getBlock();
+    assert.equal(report[8], block.timestamp + BigInt(RESPONSE));
+
+    await viem.assertions.revertWithCustomError(
+      registry.write.openDispute([reportId, zeroHash], { account: hunter.account, value: FEE }),
+      registry,
+      "WrongStatus",
+    );
+
+    await testClient.increaseTime({ seconds: RESPONSE + 1 });
+    await testClient.mine({ blocks: 1 });
+    await viem.assertions.revertWithCustomError(
+      registry.write.openDispute([reportId, zeroHash], { account: hunter2.account, value: FEE }),
+      registry,
+      "NotHunter",
+    );
+    await registry.write.openDispute([reportId, zeroHash], { account: hunter.account, value: FEE });
+    assert.equal(await reportStatus(registry, reportId), Status.DISPUTED);
+    await assertSolvent(registry);
+  });
+
+  it("R16: the company can still answer after the deadline while the hunter has not disputed", async function () {
+    const { registry, bountyId } = await withBounty();
+    const reportId = await submit(registry, bountyId);
+    await testClient.increaseTime({ seconds: RESPONSE + 1 });
+    await testClient.mine({ blocks: 1 });
+    await registry.write.acceptReport([reportId], { account: company.account });
+    assert.equal(await reportStatus(registry, reportId), Status.ACCEPTED);
+    await assertSolvent(registry);
+  });
+
+  it("R17: only the owner withdraws the treasury, and never more than it holds", async function () {
+    const { registry, bountyId } = await withBounty();
+    const reportId = await submit(registry, bountyId);
+    await registry.write.rejectReport([reportId, zeroHash], { account: company.account });
+    await testClient.increaseTime({ seconds: WINDOW + 1 });
+    await testClient.mine({ blocks: 1 });
+    await registry.write.finalizeRejection([reportId]);
+    assert.equal(await registry.read.treasury(), STAKE);
+
+    await viem.assertions.revertWithCustomError(
+      registry.write.withdrawTreasury([outsider.account.address, STAKE], { account: outsider.account }),
+      registry,
+      "OwnableUnauthorizedAccount",
+    );
+    await viem.assertions.revertWithCustomError(registry.write.withdrawTreasury([outsider.account.address, STAKE + 1n]), registry, "InvalidAmount");
+    await viem.assertions.revertWithCustomError(registry.write.withdrawTreasury([outsider.account.address, 0n]), registry, "InvalidAmount");
+
+    const before = await publicClient.getBalance({ address: outsider.account.address });
+    await registry.write.withdrawTreasury([outsider.account.address, STAKE]);
+    assert.equal(await publicClient.getBalance({ address: outsider.account.address }), before + STAKE);
+    assert.equal(await registry.read.treasury(), 0n);
+    await assertSolvent(registry);
   });
 });

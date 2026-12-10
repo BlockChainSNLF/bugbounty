@@ -51,8 +51,16 @@ export class AdminService {
     return { intent: managerIntent("setParams", [fee.toString(), String(votingPeriod), String(minPanel)]) };
   }
 
+  async treasuryWithdrawIntent(body: { to?: unknown; amountWei?: unknown }) {
+    const to = address(body.to);
+    if (typeof body.amountWei !== "string" || !/^[1-9][0-9]*$/.test(body.amountWei)) throw new BadRequestException("Invalid amount");
+    const held = await this.db.query<{ amount: string }>("select amount::text as amount from treasury where id = 1");
+    if (BigInt(body.amountWei) > BigInt(held.rows[0]?.amount ?? "0")) throw new BadRequestException("Amount exceeds the treasury");
+    return { intent: registryIntent("withdrawTreasury", [to, body.amountWei]) };
+  }
+
   async overview() {
-    const [companies, arbitrators, bounties, disputes, owners] = await Promise.all([
+    const [companies, arbitrators, bounties, disputes, owners, treasury] = await Promise.all([
       this.db.query("select c.address, c.approved, u.alias from companies c left join users u on u.address = c.address order by c.approved desc, c.address"),
       this.db.query(
         `select a.address, a.since_seq::text as since_seq, a.removed_seq::text as removed_seq, (a.removed_seq = 0) as active, u.alias
@@ -76,6 +84,7 @@ export class AdminService {
          order by d.dispute_id desc limit 50`,
       ),
       this.db.query("select contract, owner from contract_owners"),
+      this.db.query<{ amount: string }>("select amount::text as amount from treasury where id = 1"),
     ]);
     return {
       companies: companies.rows,
@@ -83,6 +92,7 @@ export class AdminService {
       bounties: bounties.rows,
       disputes: disputes.rows,
       owners: owners.rows,
+      treasury: treasury.rows[0]?.amount ?? "0",
     };
   }
 }

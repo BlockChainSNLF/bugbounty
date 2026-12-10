@@ -19,6 +19,7 @@ const BOUNTY_COLUMNS = `
   b.dispute_fee::text as dispute_fee,
   b.stake_bps,
   b.dispute_window,
+  b.response_window,
   b.escrow::text as escrow,
   b.reserved::text as reserved,
   (b.escrow - b.reserved)::text as free_escrow,
@@ -33,6 +34,10 @@ const BOUNTY_FROM = `
   left join bounty_metadata m on m.metadata_hash = b.metadata_hash and m.company = b.company
   left join users cu on cu.address = b.company
 `;
+
+// Same bounds as BountyRegistry.MIN_RESPONSE_WINDOW / MAX_RESPONSE_WINDOW.
+const MIN_RESPONSE_WINDOW = 60;
+const MAX_RESPONSE_WINDOW = 30 * 24 * 60 * 60;
 
 function cleanText(value: unknown, field: string, max: number, required = true) {
   if (typeof value !== "string") {
@@ -62,7 +67,7 @@ export class BountiesService {
     };
   }
 
-  async createDraft(session: WalletSession, body: { title?: unknown; description?: unknown; outOfScope?: unknown; rewardWei?: unknown }) {
+  async createDraft(session: WalletSession, body: { title?: unknown; description?: unknown; outOfScope?: unknown; rewardWei?: unknown; responseWindowSeconds?: unknown }) {
     if (!session.companyApproved) {
       throw new ForbiddenException("Only approved companies can create bounties");
     }
@@ -74,6 +79,10 @@ export class BountiesService {
     }
     const reward = BigInt(body.rewardWei);
     if (reward >= 2n ** 96n) throw new BadRequestException("Reward is too large");
+    const responseWindow = Number(body.responseWindowSeconds);
+    if (!Number.isInteger(responseWindow) || responseWindow < MIN_RESPONSE_WINDOW || responseWindow > MAX_RESPONSE_WINDOW) {
+      throw new BadRequestException("The response deadline must be between 1 minute and 30 days");
+    }
 
     const fee = await this.db.query<{ dispute_fee: string }>("select dispute_fee::text as dispute_fee from manager_params where id = 1");
     if (!fee.rows[0]) throw new BadRequestException("The dispute manager is not indexed yet");
@@ -96,7 +105,7 @@ export class BountiesService {
     const value = reward + BigInt(fee.rows[0].dispute_fee);
     return {
       metadataHash,
-      intent: registryIntent("createBounty", [reward.toString(), metadataHash], value.toString()),
+      intent: registryIntent("createBounty", [reward.toString(), String(responseWindow), metadataHash], value.toString()),
     };
   }
 
@@ -124,7 +133,7 @@ export class BountiesService {
     );
     const reports = await this.db.query(
       `select r.report_id::text as report_id, r.bounty_id::text as bounty_id, r.hunter, hu.alias as hunter_alias,
-              r.commitment, r.status, r.rounds, r.dispute_deadline, r.dispute_id::text as dispute_id, r.tx_hash,
+              r.commitment, r.status, r.rounds, r.dispute_deadline, r.response_deadline, r.dispute_id::text as dispute_id, r.tx_hash,
               coalesce(rc.title, 'Untitled report') as title
        from reports r
        join bounties b on b.bounty_id = r.bounty_id

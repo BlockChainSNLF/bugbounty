@@ -35,6 +35,7 @@ Los parámetros los fija el dueño dentro de límites, y se copian en cada bount
 |---|---|---|---|---|
 | `stakeBps` | Registry, copiado en cada bounty | 200 (2 % de lo que reserva un reporte) | 1 % a 10 % | El spam cuesta plata. El hunter honesto lo recupera si lo aceptan o si no hay decisión. |
 | `disputeWindow` | Registry, copiado en cada bounty | 3 días | 60 s a 30 días | Tiempo del hunter para decidir si disputa. Es un mínimo: un rechazo no se puede cerrar mientras no haya panel disponible. |
+| `responseWindow` | Lo elige la empresa al crear el bounty | 7 días en la web | 60 s a 30 días | Plazo de la empresa para aceptar o rechazar cada reporte. Si no contesta a tiempo, el hunter puede disputar el reporte pendiente sin esperar un rechazo. |
 | `disputeFee` | Manager, copiado en cada bounty | 0,01 ETH | hasta 0,1 ETH | Paga el trabajo de los árbitros. La paga el hunter al disputar; si gana, se la devuelve la empresa. |
 | `votingPeriod` | Manager, copiado en cada disputa | 3 días | 60 s a 30 días | Tiempo para leer la evidencia y votar. Si un lado llega al quórum antes, se resuelve antes. |
 | `minPanel` | Manager | 3 | 3 a 15 | El panel más chico en el que ningún árbitro decide solo. |
@@ -50,9 +51,15 @@ Cada reporte reserva `recompensa + fee de disputa` del escrow cuando se envía. 
 - la empresa puede resolver los reportes en cualquier orden;
 - la empresa puede retirar solo lo que no está reservado.
 
-### El stake se quema
+### Plazo de respuesta de la empresa
 
-Si el rechazo queda firme, el stake no va a la empresa ni a los árbitros. Si fuera a la empresa, tendría un incentivo para rechazar; si fuera a los árbitros, para votar en contra del hunter. Queda bloqueado en el contrato y contado en `burned`.
+Cada reporte guarda `responseDeadline = envío + responseWindow`. Antes, una empresa podía dejar un reporte `PENDING` para siempre: el stake del hunter y la reserva quedaban trabados y el hunter no tenía a quién reclamar. Ahora, pasado el plazo, `openDispute` acepta también un reporte `PENDING` y deciden los árbitros (cuenta como una ronda). Mientras el hunter no dispute, la empresa todavía puede aceptar o rechazar tarde. Tests R15 y R16.
+
+### El stake va a la tesorería
+
+Si el rechazo queda firme (por `finalizeRejection` o por un fallo `DISMISSED`), el stake no va a la empresa ni a los árbitros. Si fuera a la empresa, tendría un incentivo para rechazar; si fuera a los árbitros, para votar en contra del hunter. Se suma a `treasury`, y el dueño lo retira con `withdrawTreasury` (test R17).
+
+El dueño no rechaza reportes ni vota, y los árbitros cobran lo mismo gane quien gane. Hoy el dueño da de alta a los árbitros; el plan es reemplazar eso por un pool automático con puntaje, y ahí el dueño deja de tener cualquier influencia sobre el resultado de una disputa.
 
 ### Empate
 
@@ -76,7 +83,7 @@ Ninguna función paga directamente salvo `withdraw()`. Aceptar, resolver o cobra
 ### Invariantes
 
 Se verifican después de cada paso en los tests:
-- **Registry:** `balance = Σ escrow + Σ stakes de reportes vivos + Σ credits + burned`, y `reserved <= escrow` en cada bounty.
+- **Registry:** `balance = Σ escrow + Σ stakes de reportes vivos + Σ credits + treasury`, y `reserved <= escrow` en cada bounty.
 - **Manager:** `balance = Σ pot de disputas abiertas + Σ (pot − pagado) de disputas resueltas + Σ credits`.
 
 ## 3. Off-chain y on-chain
@@ -86,11 +93,11 @@ El contenido (título, alcance, reporte, adjuntos, motivo de rechazo, argumento 
 | Dato | Hash on-chain | Dónde se calcula |
 |---|---|---|
 | Bounty | `metadataHash` = keccak de título, alcance, empresa, recompensa y un salt | `apps/api/src/bounties/bounties.service.ts` |
-| Reporte | `commitment` = keccak(chainId, registry, bountyId, autor, hash del contenido) | `apps/api/src/chain/chain.ts` (`reportCommitment`) |
+| Reporte | `commitment` = keccak(chainId, registry, bountyId, autor, hash del contenido) | lo calcula el contrato (`BountyRegistry.commitmentOf`); la API usa la misma fórmula en `apps/api/src/chain/chain.ts` (`reportCommitment`) |
 | Motivo de rechazo | `reasonHash` | `apps/api/src/reports/reports.service.ts` |
 | Argumento de disputa | `evidenceHash` | `apps/api/src/reports/reports.service.ts` |
 
-El `commitment` incluye al autor y al bounty, así que nadie puede copiar el reporte de otro y registrarlo como propio. El contrato además rechaza un `commitment` repetido.
+El `commitment` incluye al autor y al bounty, así que nadie puede copiar el reporte de otro y registrarlo como propio. Para que eso valga también on-chain, `submitReport` recibe solo el hash del contenido y el contrato arma el `commitment` con `msg.sender`. Si alguien copia la transacción pendiente de otro hunter (front-running), obtiene un `commitment` distinto que no coincide con ningún contenido guardado, y la transacción del hunter real igual entra (test R5b). El contrato además rechaza un `commitment` repetido.
 
 ## 4. Backend
 
@@ -123,6 +130,8 @@ La API no tiene ningún `readContract`; el CI falla si aparece uno.
 | Un árbitro dado de baja seguía votando sus disputas | Elegibilidad fijada al abrir la disputa (test D3) |
 | Un segundo UPHELD sobre un bounty cerrado quedaba trabado | Cada reporte vivo tiene su reserva |
 | Jurado sorteado con `prevrandao` | Votan todos los elegibles |
+| `submitReport` aceptaba cualquier `commitment`: copiando la transacción de otro se podía cobrar su reporte | El contrato calcula el `commitment` con `msg.sender` (test R5b) |
+| La empresa podía no contestar nunca un reporte | Plazo de respuesta por bounty; vencido, el hunter disputa (tests R15, R16) |
 
 ## 6. Matriz de permisos
 

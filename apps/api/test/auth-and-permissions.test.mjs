@@ -145,11 +145,13 @@ describe("permissions", () => {
     await chain(db, baseEvents({ companies: [company.address, otherCompany.address], arbitrators: panel.map((p) => p.address) }));
     const draft = await bounties.createDraft(await auth.requireSession(company.header), {
       title: "Payments API", description: "api.example.test", outOfScope: "", rewardWei: REWARD.toString(),
+      responseWindowSeconds: 604800,
     });
+    assert.deepEqual(draft.intent.args, [REWARD.toString(), "604800", draft.metadataHash]);
     await chain(db, [
       event("registry", "BountyCreated", {
         bountyId: 1n, company: company.address, arbitrator: MANAGER, metadataHash: draft.metadataHash,
-        reward: REWARD, disputeFee: FEE, stakeBps: 200, disputeWindow: 259200,
+        reward: REWARD, disputeFee: FEE, stakeBps: 200, disputeWindow: 259200, responseWindow: 604800,
       }),
       event("registry", "EscrowUpdated", { bountyId: 1n, escrow: (REWARD + FEE) * 3n, reserved: 0n }),
     ]);
@@ -157,6 +159,18 @@ describe("permissions", () => {
       bountyId: "1", title: "IDOR on payouts", description: "Impact", poc: "Steps", attachments: [],
     });
     commitment = report.commitment;
+    // submitReport carries the content hash; the contract derives the commitment from msg.sender.
+    assert.equal(report.intent.functionName, "submitReport");
+    assert.notEqual(report.intent.args[1], commitment);
+    assert.match(report.intent.args[1], /^0x[0-9a-f]{64}$/);
+  });
+
+  it("the company must pick a response deadline between 1 minute and 30 days", async () => {
+    const session = await auth.requireSession(company.header);
+    const base = { title: "t", description: "d", rewardWei: "1" };
+    await rejects(bounties.createDraft(session, base), 400);
+    await rejects(bounties.createDraft(session, { ...base, responseWindowSeconds: 59 }), 400);
+    await rejects(bounties.createDraft(session, { ...base, responseWindowSeconds: 30 * 24 * 3600 + 1 }), 400);
   });
 
   after(async () => {
@@ -183,7 +197,7 @@ describe("permissions", () => {
 
   it("only the bounty's company can accept or reject, and a rejection needs a reason", async () => {
     await chain(db, [
-      event("registry", "ReportSubmitted", { reportId: 1n, bountyId: 1n, hunter: hunter.address, commitment, stake: 1n }),
+      event("registry", "ReportSubmitted", { reportId: 1n, bountyId: 1n, hunter: hunter.address, commitment, stake: 1n, responseDeadline: 4102444800n }),
     ]);
     await reports.getForViewer(await auth.requireSession(company.header), commitment);
     await rejects(reports.rejectIntent(await auth.requireSession(otherCompany.header), commitment, "no"), 403);
@@ -266,5 +280,20 @@ describe("permissions", () => {
     await chain(db, [event("manager", "DisputeResolved", { disputeId: 1n, ruling: 1, upheld: 1, dismissed: 0 })]);
     await disputes.claimIntent(voter, "1");
     await rejects(disputes.claimIntent(await auth.requireSession(panel[1].header), "1"), 403);
+  });
+
+  it("a pending report can be disputed once the company's response deadline has passed", async () => {
+    const session = await auth.requireSession(hunter.header);
+    const second = await reports.createDraft(session, {
+      bountyId: "1", title: "Unanswered finding", description: "Impact", poc: "Steps", attachments: [],
+    });
+    await chain(db, [
+      event("registry", "ReportSubmitted", {
+        reportId: 2n, bountyId: 1n, hunter: hunter.address, commitment: second.commitment, stake: 1n, responseDeadline: hoursFromNow(-1),
+      }),
+    ]);
+    await rejects(reports.disputeIntent(await auth.requireSession(otherCompany.header), second.commitment, "why"), 403);
+    const { intent } = await reports.disputeIntent(session, second.commitment, "The company never answered");
+    assert.equal(intent.functionName, "openDispute");
   });
 });

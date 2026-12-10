@@ -59,7 +59,7 @@ Un reporte y una disputa seguidos de punta a punta: wallet → contrato → even
    Después llama a `rule` del registry.
 5. `BountyRegistry.sol:283` (`rule`) no hace llamadas externas:
    - **UPHELD:** acredita recompensa + stake + fee al hunter;
-   - **DISMISSED:** quema el stake;
+   - **DISMISSED:** el stake va a la tesorería;
    - **NO_QUORUM:** reabre la ventana, o en la segunda ronda devuelve el stake.
 
    El indexador aplica `Ruled` (`projector.ts:91`).

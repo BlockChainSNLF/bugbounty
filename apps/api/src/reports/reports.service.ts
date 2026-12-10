@@ -33,6 +33,7 @@ type ReportRow = {
   status: string;
   rounds: number | null;
   dispute_deadline: string | null;
+  response_deadline: string | null;
   dispute_id: string | null;
   tx_hash: string | null;
   dispute_fee: string;
@@ -45,7 +46,7 @@ const REPORT_SELECT = `
   select rc.commitment, rc.bounty_id::text as bounty_id, rc.author, rc.title, rc.description, rc.poc, rc.content_hash,
          rc.created_at, au.alias as author_alias,
          b.company, cu.alias as company_alias, coalesce(m.title, 'Untitled bounty') as bounty_title,
-         r.report_id::text as report_id, coalesce(r.status, 'UNCONFIRMED') as status, r.rounds, r.dispute_deadline,
+         r.report_id::text as report_id, coalesce(r.status, 'UNCONFIRMED') as status, r.rounds, r.dispute_deadline, r.response_deadline,
          r.dispute_id::text as dispute_id, r.tx_hash,
          b.dispute_fee::text as dispute_fee,
          div((b.reward + b.dispute_fee) * b.stake_bps, 10000)::text as stake
@@ -116,14 +117,15 @@ export class ReportsService {
       });
     }
 
-    return { commitment, intent: registryIntent("submitReport", [bountyId, commitment], target.stake) };
+    // The contract derives the commitment from msg.sender, so only the content hash is sent.
+    return { commitment, intent: registryIntent("submitReport", [bountyId, contentHash], target.stake) };
   }
 
   async submitIntent(session: WalletSession, commitment: string) {
     const report = await this.load(commitment);
     if (report.author !== session.address) throw new ForbiddenException("Only the author can submit this report");
     if (report.report_id) throw new BadRequestException("This report is already on-chain");
-    return { intent: registryIntent("submitReport", [report.bounty_id, report.commitment], report.stake) };
+    return { intent: registryIntent("submitReport", [report.bounty_id, report.content_hash], report.stake) };
   }
 
   async listMine(author: string) {
@@ -184,7 +186,11 @@ export class ReportsService {
   async disputeIntent(session: WalletSession, commitment: string, evidence: unknown) {
     const report = await this.load(commitment);
     if (report.author !== session.address) throw new ForbiddenException("Only the author can dispute this report");
-    if (report.status !== "REJECTED") throw new BadRequestException("Only rejected reports can be disputed");
+    const unanswered = report.status === "PENDING" && report.response_deadline !== null
+      && new Date(report.response_deadline).getTime() < Date.now();
+    if (report.status !== "REJECTED" && !unanswered) {
+      throw new BadRequestException("Only rejected reports, or pending ones past the company's response deadline, can be disputed");
+    }
     if ((report.rounds ?? 0) >= MAX_ROUNDS) throw new BadRequestException("No dispute rounds left for this report");
     const body = cleanText(evidence, "Argument", 10000);
     const evidenceHash = hashText({ reportId: report.report_id, body, salt: randomBytes(16).toString("hex") });

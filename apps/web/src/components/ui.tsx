@@ -41,6 +41,17 @@ export function formatDate(value: string | null | undefined) {
   return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+export function formatDuration(seconds: number) {
+  if (seconds % 86400 === 0) return `${seconds / 86400} day${seconds === 86400 ? "" : "s"}`;
+  if (seconds % 3600 === 0) return `${seconds / 3600} hour${seconds === 3600 ? "" : "s"}`;
+  if (seconds % 60 === 0) return `${seconds / 60} minute${seconds === 60 ? "" : "s"}`;
+  return `${seconds} seconds`;
+}
+
+export function isPast(value: string | null | undefined) {
+  return Boolean(value && new Date(value).getTime() < Date.now());
+}
+
 export function useIntentRunner() {
   const toast = useToast();
   const [pending, setPending] = useState<string | null>(null);

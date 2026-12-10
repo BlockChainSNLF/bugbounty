@@ -25,8 +25,8 @@ Quien era árbitro activo cuando se abrió, salvo el hunter y la empresa. Se com
 **7. ¿Por qué un número de secuencia y no timestamps?**
 Varios cambios de roles pueden caer en el mismo bloque, con el mismo timestamp. El contador los ordena siempre. Además, el dueño no puede sumar o sacar votantes de una disputa ya abierta.
 
-**8. ¿Por qué se quema el stake?**
-Si fuera a la empresa, tendría incentivo para rechazar. Si fuera a los árbitros, para votar en contra del hunter. Quemarlo hace que nadie gane con un rechazo.
+**8. ¿A dónde va el stake de un rechazo firme?**
+A la tesorería de la plataforma, que retira el dueño con `withdrawTreasury`. Si fuera a la empresa, tendría incentivo para rechazar. Si fuera a los árbitros, para votar en contra del hunter. El dueño no rechaza ni vota, y los árbitros cobran lo mismo gane quien gane. Hoy el dueño elige a los árbitros; el plan es un pool automático con puntaje, y ahí el dueño ya no puede influir en ninguna disputa.
 
 **9. ¿Para qué sirve el stake?**
 Hace que el spam cueste plata. El hunter honesto lo recupera si lo aceptan o si no hay decisión.
@@ -53,7 +53,7 @@ Una cuenta que no puede recibir ETH no bloquea a nadie, y la única función que
 Checks-effects-interactions (el estado se actualiza antes de la llamada externa), `ReentrancyGuard` en `withdraw`, `openDispute` y `resolve`, y `rule()` no llama a nadie.
 
 **17. ¿Qué invariantes prueban?**
-- **Registry:** saldo = escrow + stakes vivos + credits + quemado, y reservado ≤ escrow.
+- **Registry:** saldo = escrow + stakes vivos + credits + tesorería, y reservado ≤ escrow.
 - **Manager:** saldo = fees de disputas abiertas + fees no cobradas + credits.
 
 Se chequean después de cada paso en los tests R13 y D8.

@@ -11,7 +11,7 @@ import { explorerTxUrl, shortHash } from "../lib/explorer";
 import type { Intent } from "../lib/intents";
 import { ensureWalletSession, getPreferredWallet } from "../lib/session";
 import { AddressDisplay } from "./address-display";
-import { CreditsPanel, StatusPill, eth, formatDate, useIntentRunner } from "./ui";
+import { CreditsPanel, StatusPill, eth, formatDate, isPast, useIntentRunner } from "./ui";
 
 const ATTACHMENT_ACCEPT = ".pdf,.png,.jpg,.jpeg,.gif,.webp,.txt";
 
@@ -42,6 +42,7 @@ type CompanyReport = {
   status: string;
   rounds: number;
   dispute_deadline: string | null;
+  response_deadline: string | null;
   tx_hash: string;
   title: string;
 };
@@ -58,6 +59,7 @@ type HunterReport = {
   status: string;
   rounds: number | null;
   dispute_deadline: string | null;
+  response_deadline: string | null;
   tx_hash: string | null;
   dispute_fee: string;
   stake: string;
@@ -93,6 +95,11 @@ function validateFiles(files: File[]): string | null {
   return null;
 }
 
+const RESPONSE_UNITS = { minutes: 60, hours: 3600, days: 86400 } as const;
+type ResponseUnit = keyof typeof RESPONSE_UNITS;
+const MIN_RESPONSE_SECONDS = 60;
+const MAX_RESPONSE_SECONDS = 30 * 86400;
+
 function parseEthInput(value: string) {
   try {
     const wei = parseEther(value.trim());
@@ -112,11 +119,13 @@ function useConfig() {
 
 export function RegisterBountyForm({ onCreated }: { onCreated(): void }) {
   const [payload, setPayload] = useState({ title: "", description: "", outOfScope: "", rewardEth: "" });
+  const [response, setResponse] = useState<{ amount: string; unit: ResponseUnit }>({ amount: "7", unit: "days" });
   const [error, setError] = useState<string | null>(null);
   const { run, pending } = useIntentRunner();
   const config = useConfig();
   const fee = config?.managerParams?.dispute_fee ?? null;
   const reward = parseEthInput(payload.rewardEth);
+  const responseSeconds = Math.round(Number(response.amount) * RESPONSE_UNITS[response.unit]);
 
   return (
     <form onSubmit={async (event) => {
@@ -126,15 +135,20 @@ export function RegisterBountyForm({ onCreated }: { onCreated(): void }) {
         setError("Enter a reward greater than zero.");
         return;
       }
+      if (!Number.isFinite(responseSeconds) || responseSeconds < MIN_RESPONSE_SECONDS || responseSeconds > MAX_RESPONSE_SECONDS) {
+        setError("The response deadline must be between 1 minute and 30 days.");
+        return;
+      }
       const ok = await run("create", "Publishing bounty…", async () => {
         await ensureWalletSession(["company"]);
         return api<{ intent: Intent }>("/bounties/drafts", {
           method: "POST",
-          body: JSON.stringify({ title: payload.title, description: payload.description, outOfScope: payload.outOfScope, rewardWei: reward.toString() }),
+          body: JSON.stringify({ title: payload.title, description: payload.description, outOfScope: payload.outOfScope, rewardWei: reward.toString(), responseWindowSeconds: responseSeconds }),
         });
       }, "Bounty published.");
       if (ok) {
         setPayload({ title: "", description: "", outOfScope: "", rewardEth: "" });
+        setResponse({ amount: "7", unit: "days" });
         onCreated();
       }
     }}>
@@ -158,6 +172,20 @@ export function RegisterBountyForm({ onCreated }: { onCreated(): void }) {
         <span>Reward per valid report, in ETH</span>
         <input inputMode="decimal" value={payload.rewardEth} onChange={(event) => setPayload({ ...payload, rewardEth: event.target.value })} placeholder="0.5" />
       </label>
+      <label>
+        <span>Response deadline <span className="muted" style={{ fontWeight: 400 }}>· how long you have to accept or reject each report</span></span>
+        <div className="row-actions">
+          <input inputMode="decimal" value={response.amount} onChange={(event) => setResponse({ ...response, amount: event.target.value })} style={{ width: 110 }} />
+          <select value={response.unit} onChange={(event) => setResponse({ ...response, unit: event.target.value as ResponseUnit })} style={{ width: "auto" }}>
+            <option value="minutes">minutes</option>
+            <option value="hours">hours</option>
+            <option value="days">days</option>
+          </select>
+        </div>
+      </label>
+      <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+        If you don&apos;t answer a report in time, the hunter can take it straight to the arbitrators.
+      </p>
       {reward && fee ? (
         <p className="muted" style={{ margin: 0, fontSize: 14 }}>
           You lock {eth(reward + BigInt(fee))}: the reward plus the {eth(fee)} dispute fee that covers one report. Add more escrow later to pay more reports.
@@ -280,6 +308,11 @@ export function CompanyBountiesPanel({ refreshKey }: { refreshKey: number }) {
                     <span style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: 6, marginTop: 4 }}>
                       hunter <AddressDisplay address={report.hunter} alias={report.hunter_alias} link={false} />
                       {report.status === "REJECTED" && report.dispute_deadline ? ` · can dispute until ${formatDate(report.dispute_deadline)}` : ""}
+                      {report.status === "PENDING" && report.response_deadline
+                        ? isPast(report.response_deadline)
+                          ? " · overdue: the hunter can dispute it now"
+                          : ` · answer by ${formatDate(report.response_deadline)}`
+                        : ""}
                     </span>
                   </div>
                   <div className="row-actions">
@@ -480,7 +513,7 @@ function DisputeControl({ report, onDone }: { report: HunterReport; onDone(): vo
   }
   return (
     <div className="grid" style={{ gap: 8, width: "100%" }}>
-      <textarea value={evidence} onChange={(event) => setEvidence(event.target.value)} placeholder="Explain to the arbitrators why the rejection is wrong." style={{ minHeight: 72 }} />
+      <textarea value={evidence} onChange={(event) => setEvidence(event.target.value)} placeholder={report.status === "PENDING" ? "Explain to the arbitrators why the report is valid. The company did not answer in time." : "Explain to the arbitrators why the rejection is wrong."} style={{ minHeight: 72 }} />
       <p className="muted" style={{ margin: 0, fontSize: 13 }}>Opening a dispute costs {eth(report.dispute_fee)}. If you win, the company pays it back.</p>
       <div className="row-actions">
         <button type="button" disabled={pending !== null || !evidence.trim()} onClick={async () => {
@@ -529,6 +562,11 @@ export function HunterReportsPanel({ refreshKey }: { refreshKey: number }) {
             <span style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4, alignItems: "baseline" }}>
               {report.bounty_title} · <AddressDisplay address={report.company} alias={report.company_alias} link={false} />
               {report.status === "REJECTED" && report.dispute_deadline ? ` · dispute before ${formatDate(report.dispute_deadline)}` : ""}
+              {report.status === "PENDING" && report.response_deadline
+                ? isPast(report.response_deadline)
+                  ? " · the company missed its deadline, you can dispute"
+                  : ` · company answers by ${formatDate(report.response_deadline)}`
+                : ""}
             </span>
           </div>
           <div className="row-actions">
@@ -539,7 +577,9 @@ export function HunterReportsPanel({ refreshKey }: { refreshKey: number }) {
                 if (ok) reload();
               }}>{pending ? "Confirming…" : "Confirm on-chain"}</button>
             ) : null}
-            {report.status === "REJECTED" && (report.rounds ?? 0) < 2 ? <DisputeControl report={report} onDone={reload} /> : null}
+            {(report.status === "REJECTED" && (report.rounds ?? 0) < 2) || (report.status === "PENDING" && isPast(report.response_deadline))
+              ? <DisputeControl report={report} onDone={reload} />
+              : null}
           </div>
         </div>
       )) : <div className="empty">No reports yet. Choose a bounty in the <strong>Bounties</strong> tab to get started.</div>}

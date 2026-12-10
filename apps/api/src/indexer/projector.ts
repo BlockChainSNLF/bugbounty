@@ -16,6 +16,14 @@ const lower = (value: unknown) => String(value).toLowerCase();
 const num = (value: unknown) => String(value);
 const timestamp = (value: unknown) => new Date(Number(value) * 1000).toISOString();
 
+async function addToTreasury(db: PoolClient, amount: string) {
+  await db.query(
+    `insert into treasury (id, amount) values (1, $1)
+     on conflict (id) do update set amount = treasury.amount + excluded.amount`,
+    [amount],
+  );
+}
+
 export async function project(db: PoolClient, event: DecodedEvent) {
   const a = event.args;
   switch (`${event.contract}.${event.name}`) {
@@ -55,11 +63,12 @@ export async function project(db: PoolClient, event: DecodedEvent) {
       return;
     case "registry.BountyCreated":
       await db.query(
-        `insert into bounties (bounty_id, company, arbitrator, metadata_hash, reward, dispute_fee, stake_bps, dispute_window, created_block, created_tx)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        `insert into bounties (bounty_id, company, arbitrator, metadata_hash, reward, dispute_fee, stake_bps, dispute_window, response_window, created_block, created_tx)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [
           num(a.bountyId), lower(a.company), lower(a.arbitrator), lower(a.metadataHash), num(a.reward),
-          num(a.disputeFee), Number(a.stakeBps), Number(a.disputeWindow), num(event.blockNumber), event.txHash,
+          num(a.disputeFee), Number(a.stakeBps), Number(a.disputeWindow), Number(a.responseWindow),
+          num(event.blockNumber), event.txHash,
         ],
       );
       return;
@@ -68,9 +77,9 @@ export async function project(db: PoolClient, event: DecodedEvent) {
       return;
     case "registry.ReportSubmitted":
       await db.query(
-        `insert into reports (report_id, bounty_id, hunter, commitment, stake, status, tx_hash)
-         values ($1, $2, $3, $4, $5, 'PENDING', $6)`,
-        [num(a.reportId), num(a.bountyId), lower(a.hunter), lower(a.commitment), num(a.stake), event.txHash],
+        `insert into reports (report_id, bounty_id, hunter, commitment, stake, status, response_deadline, tx_hash)
+         values ($1, $2, $3, $4, $5, 'PENDING', $6, $7)`,
+        [num(a.reportId), num(a.bountyId), lower(a.hunter), lower(a.commitment), num(a.stake), timestamp(a.responseDeadline), event.txHash],
       );
       return;
     case "registry.ReportAccepted":
@@ -87,11 +96,21 @@ export async function project(db: PoolClient, event: DecodedEvent) {
       return;
     case "registry.RejectionFinalized":
       await db.query("update reports set status = 'REJECTION_FINAL', dispute_deadline = null where report_id = $1", [num(a.reportId)]);
+      await addToTreasury(db, num(a.stakeToTreasury));
       return;
     case "registry.Ruled": {
       const status = registryReportStatusLabels[Number(a.newStatus)];
       const deadline = Number(a.newDisputeDeadline) > 0 ? timestamp(a.newDisputeDeadline) : null;
       await db.query("update reports set status = $2, dispute_deadline = $3 where report_id = $1", [num(a.reportId), status, deadline]);
+      if (status === "REJECTION_FINAL") {
+        // A DISMISSED ruling sends the stake to the treasury, same as finalizeRejection.
+        const stake = await db.query<{ stake: string }>("select stake::text as stake from reports where report_id = $1", [num(a.reportId)]);
+        if (stake.rows[0]) await addToTreasury(db, stake.rows[0].stake);
+      }
+      return;
+    }
+    case "registry.TreasuryWithdrawn": {
+      await addToTreasury(db, `-${num(a.amount)}`);
       return;
     }
     case "registry.Credited":

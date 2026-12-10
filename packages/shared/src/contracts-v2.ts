@@ -190,6 +190,12 @@ export const bountyRegistryAbi = [
         "internalType": "uint32",
         "name": "disputeWindow",
         "type": "uint32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint32",
+        "name": "responseWindow",
+        "type": "uint32"
       }
     ],
     "name": "BountyCreated",
@@ -340,7 +346,7 @@ export const bountyRegistryAbi = [
       {
         "indexed": false,
         "internalType": "uint256",
-        "name": "stakeBurned",
+        "name": "stakeToTreasury",
         "type": "uint256"
       }
     ],
@@ -466,6 +472,12 @@ export const bountyRegistryAbi = [
         "internalType": "uint96",
         "name": "stake",
         "type": "uint96"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "responseDeadline",
+        "type": "uint64"
       }
     ],
     "name": "ReportSubmitted",
@@ -506,6 +518,25 @@ export const bountyRegistryAbi = [
       }
     ],
     "name": "Ruled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "to",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "name": "TreasuryWithdrawn",
     "type": "event"
   },
   {
@@ -581,6 +612,19 @@ export const bountyRegistryAbi = [
   },
   {
     "inputs": [],
+    "name": "MAX_RESPONSE_WINDOW",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "MAX_ROUNDS",
     "outputs": [
       {
@@ -608,6 +652,19 @@ export const bountyRegistryAbi = [
   {
     "inputs": [],
     "name": "MIN_DISPUTE_WINDOW",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MIN_RESPONSE_WINDOW",
     "outputs": [
       {
         "internalType": "uint32",
@@ -713,6 +770,11 @@ export const bountyRegistryAbi = [
         "internalType": "uint256",
         "name": "reserved",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint32",
+        "name": "responseWindow",
+        "type": "uint32"
       }
     ],
     "stateMutability": "view",
@@ -721,19 +783,6 @@ export const bountyRegistryAbi = [
   {
     "inputs": [],
     "name": "bountyCount",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "burned",
     "outputs": [
       {
         "internalType": "uint256",
@@ -766,9 +815,43 @@ export const bountyRegistryAbi = [
   {
     "inputs": [
       {
+        "internalType": "uint256",
+        "name": "bountyId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "address",
+        "name": "hunter",
+        "type": "address"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "contentHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "commitmentOf",
+    "outputs": [
+      {
+        "internalType": "bytes32",
+        "name": "",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint96",
         "name": "reward",
         "type": "uint96"
+      },
+      {
+        "internalType": "uint32",
+        "name": "responseWindow",
+        "type": "uint32"
       },
       {
         "internalType": "bytes32",
@@ -1032,6 +1115,11 @@ export const bountyRegistryAbi = [
         "internalType": "bytes32",
         "name": "commitment",
         "type": "bytes32"
+      },
+      {
+        "internalType": "uint64",
+        "name": "responseDeadline",
+        "type": "uint64"
       }
     ],
     "stateMutability": "view",
@@ -1132,7 +1220,7 @@ export const bountyRegistryAbi = [
       },
       {
         "internalType": "bytes32",
-        "name": "commitment",
+        "name": "contentHash",
         "type": "bytes32"
       }
     ],
@@ -1158,6 +1246,19 @@ export const bountyRegistryAbi = [
     "name": "transferOwnership",
     "outputs": [],
     "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "treasury",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {
@@ -1200,6 +1301,24 @@ export const bountyRegistryAbi = [
       }
     ],
     "name": "withdrawFromBounty",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "to",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "name": "withdrawTreasury",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
